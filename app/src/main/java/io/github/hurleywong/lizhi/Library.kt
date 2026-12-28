@@ -35,7 +35,41 @@ class Library(private val app: Application) {
         }
     }.getOrDefault(emptyList())
 
-    val files = MutableStateFlow(restore())
+    val files = MutableStateFlow(restore().filter { !it.fromDevice || app.canReadMusic() })
+    val scanning = MutableStateFlow(false)
+    private var scanJob: Job? = null
+    private var onScanned: ((List<Track>) -> Unit)? = null
+
+    fun refreshMusic(result: ((List<Track>) -> Unit)? = null) {
+        if (result != null) onScanned = result
+        if (scanJob?.isActive == true) return
+        scanning.value = true
+        scanJob = scope.launch {
+            try {
+                val scanned = withContext(Dispatchers.IO) { app.findMusic(catalog) }
+                val combined = mergeMusic(files.value, scanned)
+                if (files.value != combined) {
+                    persist(combined)
+                    val byUri = combined.associateBy { it.uri }
+                    queue.value = queue.value.mapNotNull { byUri[it.uri] }
+                    prefs.edit { putString("queue", queue.value.joinToString("\n") { it.uri }) }
+                    if (current.value?.let { it.fromDevice && it.uri !in byUri } == true) {
+                        app.stopService(Intent(app, PlayerService::class.java))
+                        current.value = null
+                        position.value = 0L
+                        savePosition()
+                    }
+                }
+                onScanned?.invoke(combined)
+            } catch (_: Exception) {
+                if (onScanned != null) message("无法读取手机音乐，请检查音乐和音频访问权限")
+            } finally {
+                scanning.value = false
+                onScanned = null
+            }
+        }
+    }
+
     val mode = MutableStateFlow(Mode.entries.firstOrNull { it.name == prefs.getString("mode", null) } ?: Mode.LOOP)
     val queue = MutableStateFlow(prefs.getString("queue", null)?.split('\n')?.mapNotNull { id ->
         files.value.find { it.uri == id }
@@ -100,7 +134,7 @@ class Library(private val app: Application) {
         }
         queue.value = queue.value.filterNot { it.uri == track.uri }
         persist(files.value.filterNot { it.uri == track.uri })
-        if (files.value.none { it.grant == track.grant }) release(track.grant.toUri())
+        if (track.grant.isNotEmpty() && files.value.none { it.grant == track.grant }) release(track.grant.toUri())
     }
 
     private fun release(uri: Uri) {
@@ -180,7 +214,7 @@ class Library(private val app: Application) {
                 val old = files.value.filterNot { old ->
                     old.uri in imported || (bind != null && found.isNotEmpty() && bind.key == old.key)
                 }
-                persist((found + old).distinctBy { it.uri })
+                persist(mergeMusic(found + old, old.filter { it.fromDevice }))
                 val activeGrants = files.value.map { it.grant }.toSet()
                 withContext(Dispatchers.IO) {
                     resolver.persistedUriPermissions.forEach {

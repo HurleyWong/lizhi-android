@@ -2,6 +2,8 @@ package io.github.hurleywong.lizhi
 
 import android.app.*
 import android.content.*
+import android.graphics.Bitmap
+import androidx.core.graphics.scale
 import android.media.*
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -34,6 +36,7 @@ class PlayerService : Service() {
     }
     private lateinit var session: MediaSession
     private var player: MediaPlayer? = null
+    private var cover: Bitmap? = null
     private var ready = false
     private var timeout: Job? = null
     private var preparing: Job? = null
@@ -108,6 +111,7 @@ class PlayerService : Service() {
         player?.release()
         player = null
         ready = false
+        cover = null
         lib.buffering.value = true
         lib.playing.value = false
         publish()
@@ -115,8 +119,11 @@ class PlayerService : Service() {
             // Providers may be remote. Open descriptors away from the main thread.
             var afd: android.content.res.AssetFileDescriptor? = null
             try {
-                withContext(Dispatchers.IO) {
+                cover = withContext(Dispatchers.IO) {
                     afd = contentResolver.openAssetFileDescriptor(track.uri.toUri(), "r")
+                    Artwork.bitmap(applicationContext, track.album)?.let {
+                        it.scale(320, 320)
+                    }
                 }
                 val mp = MediaPlayer()
                 player = mp
@@ -196,6 +203,7 @@ class PlayerService : Service() {
             .putString(MediaMetadata.METADATA_KEY_TITLE, t.title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, t.artist)
             .putString(MediaMetadata.METADATA_KEY_ALBUM, t.album)
+            .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cover)
             .putLong(MediaMetadata.METADATA_KEY_DURATION, lib.duration.value).build())
         val state = when {
             playing -> PlaybackState.STATE_PLAYING
@@ -213,6 +221,7 @@ class PlayerService : Service() {
             android.graphics.drawable.Icon.createWithResource(this, icon), name, pending(id)).build()
         val info = Notification.Builder(this, "music")
             .setContentTitle(t.title).setContentText("${t.artist} · ${t.album}")
+            .setLargeIcon(cover)
             .setSmallIcon(R.drawable.note).setContentIntent(open).setDeleteIntent(pending("stop"))
             .setOnlyAlertOnce(true).setOngoing(active).setVisibility(Notification.VISIBILITY_PUBLIC)
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken)

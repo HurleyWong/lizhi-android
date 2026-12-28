@@ -15,7 +15,7 @@ fun parseCatalog(lines: List<String>) = lines.filter { it.isNotBlank() }.map {
     Album(f[0], f[1], f[2], f.drop(3).map { title -> Track(title, f[0]) })
 }
 
-private fun clean(s: String) = s.lowercase().replace(Regex("""[\s\p{P}]+"""), "")
+private fun clean(s: String) = s.lowercase().replace(separator, "")
 
 fun matchSong(catalog: List<Album>, title: String, album: String?, directory: String?): Track? {
     val titles = listOf(title, title.replace(Regex("""^\d{1,3}[ .、_-]+"""), "")
@@ -58,4 +58,44 @@ fun parseChecksum(line: String, filename: String): String {
     val fields = line.trim().split(Regex("""\s+"""))
     require(fields.size == 2 && fields[1] == filename && fields[0].matches(Regex("[a-f0-9]{64}")))
     return fields[0]
+}
+
+private val numberPrefix = Regex("""^\s*\d{1,3}[ .、_\-]+""")
+private val singerPrefix = Regex("""^\s*(李志|李誌|Li\s*Zhi)\s*[-·_—]+\s*""", RegexOption.IGNORE_CASE)
+private val singerSuffix = Regex("""\s*[-·_—]+\s*(李志|李誌|Li\s*Zhi)\s*$""", RegexOption.IGNORE_CASE)
+private val separator = Regex("""[\s\p{P}]+""")
+
+private fun titleKey(name: String): String = clean(name.trim().replace(numberPrefix, "")
+    .replace(singerPrefix, "").replace(singerSuffix, "").replace(numberPrefix, ""))
+
+class DeviceMatcher(catalog: List<Album>) {
+    private val byTitle = catalog.flatMap { it.tracks }.groupBy { titleKey(it.title) }
+    private val albums = catalog.associateBy { clean(it.title) }
+    private fun isArtist(s: String) = clean(s) in setOf("李志", "李誌", "lizhi")
+
+    fun find(title: String, album: String, artist: String, filename: String, path: String): Track? {
+        val known = artist.isNotBlank() && artist != "<unknown>" && artist != "未知艺术家"
+        if (known && !isArtist(artist) && !artist.contains("李志")) return null
+        val names = listOf(title, filename).filter { it.isNotBlank() }
+        val matches = names.firstNotNullOfOrNull { byTitle[titleKey(it)] } ?: return null
+        val directories = path.split('/').filter { it.isNotBlank() }.asReversed()
+        val albumHints = listOf(album) + directories
+        for (name in albumHints) {
+            val identified = albums[clean(name.removePrefix("专辑-").replace(singerPrefix, ""))] ?: continue
+            return matches.singleOrNull { it.album == identified.title }
+        }
+        val marked = known || directories.any(::isArtist) ||
+            names.any { it.contains("李志") || it.contains(singerPrefix) || it.contains(singerSuffix) }
+        if (!marked) return null
+        // Ambiguous versions remain playable in the local tab without claiming an album.
+        return matches.singleOrNull() ?: Track(matches.first().title, "未分类")
+    }
+}
+
+val Track.fromDevice: Boolean get() = grant.isEmpty() && uri.startsWith("content://media/")
+
+fun mergeMusic(saved: List<Track>, discovered: List<Track>): List<Track> {
+    val manual = saved.filterNot { it.fromDevice }
+    val manualKeys = manual.mapTo(hashSetOf()) { it.key }
+    return (manual + discovered.filterNot { it.key in manualKeys }).distinctBy { it.uri }
 }

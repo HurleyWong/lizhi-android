@@ -55,4 +55,30 @@ class ModelTest {
         assertEquals("3:05",formatTime(185999))
         assertEquals("62:00",formatTime(3720000))
     }
+
+    @Test fun albumCoversAreComplete() {
+        val covers = File("src/main/assets/covers.tsv").readLines().map { it.split('\t') }
+        assertEquals(albums.map { it.title }, covers.map { it[0] })
+        assertEquals(22, covers.map { it[1] }.distinct().size)
+        assertTrue(covers.all { it[2].endsWith("/${it[0]}/cover.png") })
+    }
+
+    @Test fun distinguishDeviceRecordings() {
+        val matcher = DeviceMatcher(albums)
+        assertEquals("1701", matcher.find("06 热河", "1701", "<unknown>", "06 热河", "Music/")?.album)
+        assertEquals("北京不插电", matcher.find("热河", "北京不插电", "李志", "06 热河", "Music/")?.album)
+        assertEquals("我爱南京", matcher.find("李志 - 倒影", "", "", "", "Music/我爱南京/")?.album)
+        assertEquals("1701", matcher.find("", "", "", "04 李志 - 定西", "Music/1701/")?.album)
+        assertEquals("未分类", matcher.find("倒影", "", "李志", "", "Music/")?.album)
+        assertNull(matcher.find("倒影", "", "<unknown>", "", "Music/"))
+        assertNull(matcher.find("倒影", "我爱南京", "其他歌手", "", "Music/"))
+    }
+
+    @Test fun explicitChoicesSurviveRefresh() {
+        val manual = Track("热河","1701",uri="content://provider/1",grant="content://provider/")
+        val auto = manual.copy(uri="content://media/external/audio/media/22",grant="")
+        val other = auto.copy(title="定西",uri="content://media/external/audio/media/23")
+        assertEquals(listOf(manual,other),mergeMusic(listOf(manual),listOf(auto,other)))
+        assertEquals(listOf(manual),mergeMusic(listOf(manual,other),emptyList()))
+    }
 }

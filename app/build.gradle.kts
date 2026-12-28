@@ -1,3 +1,8 @@
+import java.net.URI
+import java.security.MessageDigest
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -10,8 +15,8 @@ android {
         applicationId = "io.github.hurleywong.lizhi"
         minSdk = 28
         targetSdk = 37
-        versionCode = 100
-        versionName = "0.1.0"
+        versionCode = 101
+        versionName = "0.1.1"
         buildConfigField("String", "REPO", "\"HurleyWong/lizhi-android\"")
     }
     buildFeatures {
@@ -52,3 +57,51 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation("junit:junit:4.13.2")
 }
+
+// Fetch only the PNG artwork on the build machine. No network access at playback time.
+val generatedArt = layout.buildDirectory.dir("generated/lizhiAssets")
+val coverManifest = layout.projectDirectory.file("src/main/assets/covers.tsv")
+val prepareArt by tasks.registering {
+    inputs.file(coverManifest)
+    outputs.dir(generatedArt)
+    doLast {
+        val dir = generatedArt.get().dir("covers").asFile.apply { mkdirs() }
+        val entries = coverManifest.asFile.readLines().map { it.split('\t') }.distinctBy { it[1] }
+        val names = entries.map { it[1] + ".png" }.toSet()
+        dir.listFiles()?.filter { it.name !in names }?.forEach { it.delete() }
+        val pool = Executors.newFixedThreadPool(5)
+        try {
+            val jobs = entries.map { (_, sha, source) ->
+                Callable {
+                    require(sha.matches(Regex("[a-f0-9]{64}")))
+                    require(source.startsWith("https://testingcf.jsdelivr.net/gh/nj-lizhi/song@main/audio/"))
+                    require(source.endsWith("/cover.png"))
+                    val out = dir.resolve("$sha.png")
+                    fun valid(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data)
+                        .joinToString("") { "%02x".format(it) } == sha
+                    if (out.isFile && valid(out.readBytes())) return@Callable
+                    val mirrors = listOf(source, source.replace("testingcf.", "cdn."),
+                        source.replace("testingcf.jsdelivr.net/gh/nj-lizhi/song@main/", "raw.githubusercontent.com/nj-lizhi/song/main/"))
+                    for (url in mirrors) {
+                        val png = runCatching {
+                            val connection = URI(URI(url).toASCIIString()).toURL().openConnection()
+                            connection.connectTimeout = 12_000
+                            connection.readTimeout = 20_000
+                            connection.getInputStream().use { it.readNBytes(2_000_000) }
+                        }.getOrNull() ?: continue
+                        if (valid(png)) {
+                            out.writeBytes(png)
+                            return@Callable
+                        }
+                    }
+                    error("Cannot verify album artwork: $source")
+                }
+            }
+            pool.invokeAll(jobs).forEach { it.get() }
+        } finally {
+            pool.shutdown()
+        }
+    }
+}
+android.sourceSets.getByName("main").assets.directories.add(generatedArt.get().asFile.absolutePath)
+tasks.named("preBuild") { dependsOn(prepareArt) }

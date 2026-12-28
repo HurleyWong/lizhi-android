@@ -78,7 +78,7 @@ fun SettingsDialog(updater: Updater, close: () -> Unit) {
                 }
                 OutlinedButton({ visit("$base/releases/latest") },Modifier.fillMaxWidth()) { Text("查看发布页") }
                 HorizontalDivider()
-                Text("非官方播放器 · 曲目索引参考 turkyden/lizhi。仅播放你选择的音频，曲库和收藏保存在本机。",color=Dusk)
+                Text("非官方播放器 · 曲目索引参考 turkyden/lizhi。经授权后自动识别手机音乐。音频、曲库和收藏保留在本机。",color=Dusk)
                 TextButton({ visit(base) }) { Text("查看项目源码") }
             }
         },confirmButton={ TextButton(close) { Text("关闭") } })

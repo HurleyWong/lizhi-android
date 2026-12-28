@@ -17,7 +17,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 
 @Composable
-fun AlbumDetail(a: Album, split: Boolean, state: LazyListState, back: () -> Unit, play: (Track, List<Track>) -> Unit, add: () -> Unit) {
+fun AlbumDetail(a: Album, split: Boolean, state: LazyListState, back: () -> Unit, play: (Track, List<Track>) -> Unit, add: () -> Unit, scan: () -> Unit) {
     Column {
         Row(Modifier.fillMaxWidth().padding(start = if (split) 20.dp else 4.dp, top = 6.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -28,19 +28,22 @@ fun AlbumDetail(a: Album, split: Boolean, state: LazyListState, back: () -> Unit
         LazyColumn(state = state, contentPadding = PaddingValues(bottom=18.dp)) {
             item {
                 Column(Modifier.padding(horizontal=20.dp, vertical=8.dp)) {
-                    Cover(a.title,Modifier.fillMaxWidth().heightIn(max = 305.dp)
-                        .aspectRatio(if (split) 1.45f else 1.25f).clip(Shape), wide = true)
-                    Spacer(Modifier.height(15.dp))
-                    Text(a.title, color = Paper, fontSize = 24.sp, lineHeight=32.sp, fontWeight=FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    Muted(listOf("李志", a.year, "${a.tracks.size} 首", "已关联 ${a.available} 首")
-                        .filter { it.isNotBlank() }.joinToString("   ·   "))
-                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
+                        Cover(a.title,Modifier.fillMaxWidth(.41f).aspectRatio(1f).clip(Shape))
+                        Spacer(Modifier.width(16.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(a.title, color = Paper, fontSize = 21.sp, lineHeight=28.sp, fontWeight=FontWeight.Bold)
+                            Spacer(Modifier.height(8.dp))
+                            Muted(listOf("李志",a.year).filter { it.isNotBlank() }.joinToString("  ·  "))
+                            Muted("${a.tracks.size} 首" + if (a.available > 0) "  ·  可播 ${a.available} 首" else "")
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
                     if (a.available > 0) PlayListButton(a.tracks, play)
-                    else Button(add, Modifier.fillMaxWidth().height(46.dp)) {
-                        Icon(Icons.Rounded.LibraryMusic, null, Modifier.size(19.dp))
+                    else Button(scan, Modifier.fillMaxWidth().height(46.dp)) {
+                        Icon(Icons.Rounded.PlayArrow, null)
                         Spacer(Modifier.width(7.dp))
-                        Text("导入本地音乐",fontWeight = FontWeight.Bold)
+                        Text("查找并播放这张专辑",fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -70,7 +73,7 @@ fun Songs(title: String, tracks: List<Track>, play: (Track, List<Track>) -> Unit
                         Text(empty,color=Dusk)
                         if (add != null) {
                             Spacer(Modifier.height(16.dp))
-                            Button(add) { Text("导入音乐") }
+                            Button(add) { Text("查找手机音乐") }
                         }
                     }
                 }
@@ -98,7 +101,7 @@ private fun LazyListScope.list(tracks: List<Track>, play: (Track,List<Track>) ->
         Row(Modifier.fillMaxWidth().clickable { play(t,tracks) }.padding(start=17.dp, end=7.dp)
             .heightIn(min = 60.dp),verticalAlignment=Alignment.CenterVertically) {
             if (album) {
-                Cover(t.album,Modifier.size(41.dp).clip(Shape),false)
+                Cover(t.album,Modifier.size(41.dp).clip(Shape))
                 Spacer(Modifier.width(11.dp))
             } else {
                 Box(Modifier.width(36.dp)) {
@@ -112,9 +115,9 @@ private fun LazyListScope.list(tracks: List<Track>, play: (Track,List<Track>) ->
                 if (album) Muted(t.album)
             }
             if (t.playable) {
-                if (remove != null) Tool(Icons.Rounded.RemoveCircleOutline,"移除关联",Dusk,19) { remove(t) }
+                if (remove != null && !t.fromDevice) Tool(Icons.Rounded.RemoveCircleOutline,"移除关联",Dusk,19) { remove(t) }
                 else Text(formatTime(t.length),color=Dusk,fontFamily=Mono,fontSize=11.sp)
-            } else Tool(Icons.Rounded.AddLink,"关联音频",Dusk,21) { play(t,tracks) }
+            } else Tool(Icons.Rounded.PlayCircleOutline,"查找并播放",Dusk,21) { play(t,tracks) }
             Heart(t)
         }
     }
@@ -130,15 +133,15 @@ private fun Heart(t: Track) {
 }
 
 @Composable
-fun ImportBar(progress: String?, add: () -> Unit) {
+fun DiscoverBar(progress: String?, access: Boolean, add: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=9.dp).background(Panel,Shape)
         .clip(Shape).clickable(enabled=progress==null,onClick=add).padding(horizontal=15.dp,vertical=13.dp),
         verticalAlignment=Alignment.CenterVertically) {
         Icon(Icons.Rounded.LibraryMusic,null,Modifier.size(26.dp),tint=Ember)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Title(progress ?: "导入音乐",size=15)
-            Muted("从文件或文件夹添加音频")
+            Title(progress ?: if (access) "刷新手机音乐" else "自动识别手机音乐",size=15)
+            Muted("匹配曲库中的李志歌曲")
         }
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint=Paper)
     }
@@ -151,7 +154,7 @@ fun MiniPlayer(t: Track, open: () -> Unit, queue: () -> Unit) {
     val duration by lib.duration.collectAsState()
     Column(Modifier.padding(horizontal=10.dp, vertical=7.dp).clip(Shape).background(Panel).clickable(onClick = open)) {
         Row(Modifier.fillMaxWidth().padding(7.dp), verticalAlignment=Alignment.CenterVertically) {
-            Cover(t.album,Modifier.size(48.dp).clip(Shape),false)
+            Cover(t.album,Modifier.size(48.dp).clip(Shape))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) { Title(t.title,size=15); Muted(t.album) }
             Play(false)

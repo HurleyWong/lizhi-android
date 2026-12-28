@@ -31,6 +31,12 @@ import androidx.window.layout.*
 import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        val lib = (application as LizhiApp).library
+        if (canReadMusic() || lib.files.value.any { it.fromDevice }) lib.refreshMusic()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(SystemBarStyle.dark(0), SystemBarStyle.dark(0))
@@ -76,7 +82,9 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
     val lib = LocalLibrary.current
     val files by lib.files.collectAsState()
     val fav by lib.favorites.collectAsState()
-    val progress by lib.progress.collectAsState()
+    val importing by lib.progress.collectAsState()
+    val scanning by lib.scanning.collectAsState()
+    val progress = importing ?: if (scanning) "正在查找手机音乐…" else null
     val albums = remember(files) {
         val linked = files.reversed().associateBy { it.key }
         lib.catalog.map { a -> a.copy(tracks = a.tracks.map { linked[it.key] ?: it }) }
@@ -113,10 +121,53 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
     val album = albums.firstOrNull { it.title == detail } ?: albums[if (tab == 1) 9 else 0]
     val showPlayer = player && current != null
     val trackScroll = key(album.title) { rememberLazyListState() }
-    val openAdd = { adding = true }
+    val context = LocalContext.current
+    var scanTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var permissionDenied by rememberSaveable { mutableStateOf(false) }
+    var missingAlbum by rememberSaveable { mutableStateOf<String?>(null) }
+    var access by remember { mutableStateOf(context.canReadMusic()) }
+    val openAdd = { link = null; missingAlbum = null; adding = true }
+
+    fun discover(target: String?) {
+        lib.refreshMusic { tracks ->
+            if (target == null) {
+                val count = tracks.count { it.fromDevice }
+                lib.message(if (count > 0) "已识别 $count 首歌曲" else "未在手机音乐中找到匹配曲目")
+            } else {
+                val group = lib.catalog.find { it.title == target || it.tracks.any { t -> t.key == target } }
+                val byKey = tracks.associateBy { it.key }
+                val list = group?.tracks.orEmpty().mapNotNull { byKey[it.key] }
+                val picked = if (target == group?.title) list.firstOrNull() else byKey[target]
+                if (picked != null) lib.play(picked,list)
+                else {
+                    missingAlbum = group?.title?.takeIf { it == target }
+                    link = if (target == group?.title) null else target
+                    adding = true
+                }
+            }
+        }
+    }
+
+    val permission = rememberLauncherForActivityResult(RequestPermission()) { granted ->
+        access = granted
+        if (granted) discover(scanTarget)
+        else {
+            permissionDenied = true
+            link = scanTarget?.takeIf { key -> all.any { it.key == key } }
+            adding = true
+        }
+        scanTarget = null
+    }
+    fun scan(target: String? = null) {
+        access = context.canReadMusic()
+        if (access) discover(target)
+        else {
+            scanTarget = target
+            permission.launch(audioPermission)
+        }
+    }
     val play: (Track, List<Track>) -> Unit = { t, list ->
-        if (t.playable) lib.play(t, list)
-        else { link = t.key; adding = true }
+        if (t.playable) lib.play(t,list) else scan(t.key)
     }
     val openAlbum: (Album) -> Unit = { detail = it.title; player = false }
     val closeSearch = { query = ""; search = false }
@@ -145,7 +196,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                         Spacer(Modifier.width(8.dp))
                         Title("李志", Modifier.weight(1f), 27)
                         Tool(Icons.Rounded.Search, "搜索") { search = true; detail = null }
-                        Tool(Icons.Rounded.CreateNewFolder, "导入音乐", size = 23, click = openAdd)
+                        Tool(Icons.Rounded.LibraryMusic, "我的音乐", size = 23, click = openAdd)
                         Tool(Icons.Rounded.Settings, "设置与检查更新", size = 22) { settings = true }
                     }
                     Row(Modifier.padding(start = 10.dp, end = 8.dp, bottom = 6.dp)
@@ -173,7 +224,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                     0,1 -> AlbumGrid(albums.filter { if (tab == 1) it.kind == "live" else it.kind != "live" },
                         if (tab == 0) grid else live, if (split && !showPlayer) album.title else null, openAlbum)
                     2 -> Songs("我的收藏", all.filter { it.key in fav }, play, empty = "点击歌曲旁的心形图标即可收藏")
-                    3 -> Songs("本地音乐", files, play, openAdd, { remove = it }, "从设备或已授权的文件库导入音频")
+                    3 -> Songs("本地音乐", files, play, { scan() }, { remove = it }, "自动识别手机中已有的李志歌曲")
                 }
             }
         }
@@ -182,13 +233,13 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                 Box(Modifier.weight(1f)) {
                     if (showPlayer) NowPlaying(current!!, { player = false }, { queue = true }, { settings = true })
                     else if (split || detail != null) key(album.title) {
-                        AlbumDetail(album, split, trackScroll, { detail = null }, play, openAdd)
+                        AlbumDetail(album, split, trackScroll, { detail = null }, play, openAdd) { scan(album.title) }
                     } else browse()
                 }
                 if (!showPlayer) {
                     if (current != null) MiniPlayer(current!!, { player = true }, { queue = true })
                     else if (!split && detail == null && tab != 3 && !search && files.isEmpty()) {
-                        ImportBar(progress, openAdd)
+                        DiscoverBar(progress, access) { scan() }
                     }
                 }
             }
@@ -215,7 +266,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
             else -> right()
         }
         if (progress != null && (current != null || split || detail != null || tab == 3 || search || files.isNotEmpty())) {
-            Text(progress!!, Modifier.align(Alignment.TopCenter).padding(8.dp)
+            Text(progress, Modifier.align(Alignment.TopCenter).padding(8.dp)
                 .background(Panel, CircleShape).padding(12.dp), color = Ember)
         }
     }
@@ -223,23 +274,32 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
     if (settings) SettingsDialog(updater) { settings = false }
     if (adding) {
         val requested = all.firstOrNull { it.key == link }
-        fun cancel() { adding = false; link = null }
-        AlertDialog(onDismissRequest = ::cancel, title = { Text(requested?.title ?: "导入音乐") },
+        fun cancel() { adding = false; link = null; permissionDenied = false; missingAlbum = null }
+        AlertDialog(onDismissRequest = ::cancel, title = { Text(requested?.title ?: "我的音乐") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (requested == null) "选择你有权播放的音频。应用会按曲名、专辑标签和文件夹名称匹配曲目，原文件保留在原处。"
-                        else "这首歌还没有关联音频。请选择你拥有的文件，关联后将立即播放。")
+                Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(when {
+                        permissionDenied -> "未获得音乐访问权限。你可以只选择指定文件，也可以在系统设置中允许访问音乐和音频。"
+                        missingAlbum != null -> "手机音乐中没有找到《$missingAlbum》的录音。可以选择已授权的音乐文件夹。"
+                        requested != null -> "手机音乐中没有找到这首歌。可选择自己的音频文件播放。"
+                        else -> "允许读取音乐后，应用会自动识别手机里已有的李志歌曲。文件与匹配结果只留在设备上。"
+                    })
                     if (requested == null) {
+                        if (!permissionDenied) Button({ cancel(); scan() },Modifier.fillMaxWidth()) {
+                            Text(if (access) "刷新手机音乐" else "自动查找手机音乐")
+                        }
                         FilledTonalButton({ cancel(); directory.launch(null) }, Modifier.fillMaxWidth()) {
-                            Text("选择音乐文件夹")
+                            Text("选择文件夹")
                         }
                     }
-                    Button({
+                    OutlinedButton({
                         adding = false
+                        permissionDenied = false
+                        missingAlbum = null
                         if (requested == null) multi.launch(arrayOf("audio/*")) else one.launch(arrayOf("audio/*"))
-                    }, Modifier.fillMaxWidth()) { Text(if (requested == null) "选择音频文件" else "关联音频并播放") }
+                    }, Modifier.fillMaxWidth()) { Text(if (requested == null) "选择文件" else "选择文件并播放") }
                 }
-            }, confirmButton = { TextButton(::cancel) { Text("取消") } })
+            }, confirmButton = { TextButton(::cancel) { Text("关闭") } })
     }
     remove?.let { t ->
         AlertDialog(onDismissRequest = { remove = null }, title = { Text("从本地曲库移除？") },
@@ -263,31 +323,16 @@ private fun SearchField(query: String, edit: (String) -> Unit, close: () -> Unit
 
 @Composable
 private fun AlbumGrid(items: List<Album>, state: LazyGridState, selected: String?, open: (Album) -> Unit) {
-    val first = items.first()
     LazyVerticalGrid(GridCells.Adaptive(145.dp), state = state,
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(15.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Box(Modifier.fillMaxWidth().aspectRatio(2.02f).clip(Shape).clickable { open(first) }) {
-                Cover(first.title,Modifier.fillMaxSize(), wide = true)
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                    0f to Color.Transparent, .56f to Color.Transparent, 1f to Color.Black.copy(.60f))))
-                Row(Modifier.align(Alignment.BottomStart).padding(start=20.dp, bottom=16.dp, end=15.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("${first.year}   /   ${first.tracks.size} 首", Modifier.weight(1f), color = Paper,
-                        fontSize = 13.sp, fontFamily = Mono)
-                    Icon(Icons.AutoMirrored.Rounded.ArrowForward,"查看专辑",
-                        Modifier.size(32.dp).background(Paper,CircleShape).padding(6.dp), tint=Night)
-                }
-            }
-        }
-        items(items.drop(1), key = { it.title }) { a ->
+        items(items, key = { it.title }) { a ->
             Column(Modifier.clip(Shape).clickable { open(a) }) {
                 val border = if (selected == a.title) Modifier.border(2.dp, Ember, Shape) else Modifier
                 Cover(a.title,Modifier.fillMaxWidth().aspectRatio(1f).then(border).clip(Shape))
                 Spacer(Modifier.height(9.dp))
                 Title(a.title, size = 16)
-                Muted(listOf(a.year, "${a.tracks.size} 首", if (a.available > 0) "本地 ${a.available}" else "")
+                Muted(listOf(a.year, "${a.tracks.size} 首", if (a.available > 0) "可播 ${a.available}" else "")
                     .filter { it.isNotBlank() }.joinToString("  ·  "))
             }
         }
