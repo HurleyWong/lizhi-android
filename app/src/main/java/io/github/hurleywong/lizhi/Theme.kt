@@ -142,6 +142,14 @@ val GlassStatusPillStyle = GlassStyle.regular.then {
     rimHighlight(0.65f, 1.dp, 0.3f)
 }
 
+val GlassVideoBarStyle = GlassStyle.regular.then {
+    shape(RoundedCornerShape(22.dp))
+    backgroundColor(Color.Black)
+    tint(Color(0x9E0E1621))
+    fallbackColor(Color(0xE00E1621))
+    rimHighlight(0.68f, 1.dp, 0.25f)
+}
+
 @Composable
 fun GlassCircleButton(
     icon: ImageVector,

@@ -2,19 +2,20 @@
 
 [下载最新 APK](https://github.com/HurleyWong/lizhi-android/releases/latest) · [发布记录](https://github.com/HurleyWong/lizhi-android/releases) · [维护与签名](docs/RELEASING.md)
 
-一款面向手机和折叠屏的非官方 Android 播放器。当前版本为 **0.3.0**，支持 Android 9 及以上。应用内含 24 组专辑、现场与合集的 291 条曲目索引，参考 [turkyden/lizhi](https://github.com/turkyden/lizhi) 接入在线音源，界面融合 [chrisbanes/haze](https://github.com/chrisbanes/haze) 液态玻璃（Liquid Glass）与 Telegram Android 夜色卡片风格，开箱即可直接在线听歌，同时也支持识别和优先播放手机里的本地音乐。
+一款面向手机和折叠屏的非官方 Android 播放器。当前版本为 **0.4.0**，支持 Android 9 及以上。应用内含 24 组专辑、现场录音与合集的 291 条音频曲目索引，以及原仓库的 4 场完整 **Live 跨年/巡演现场视频**（HLS 流媒体），参考 [turkyden/lizhi](https://github.com/turkyden/lizhi) 接入在线音视频源，界面融合 [chrisbanes/haze](https://github.com/chrisbanes/haze) 液态玻璃（Liquid Glass）与 Telegram Android 夜色卡片风格，开箱即可直接在线听歌和观看现场录像，同时也支持识别和优先播放手机里的本地音乐。
 
 <p>
   <img src="docs/outer.jpg" alt="外屏专辑浏览" height="380">
   <img src="docs/inner.jpg" alt="内屏双栏选曲" height="380">
 </p>
 
-## 开始听歌
+## 开始听歌与观看现场
 
-1. 打开任意专辑或搜索曲目，直接点击歌曲或「播放全部」即可通过 Media3 ExoPlayer 在线流式播放。默认音源遵循原项目 README 的规则：`https://testingcf.jsdelivr.net/gh/nj-lizhi/song@master/audio/${专辑名称}/${歌名}.mp3`（`108个关键词/青春` 自动使用对应的 `.flac` 文件），主线路不可达时自动回退至 `cdn.jsdelivr.net`、`fastly.jsdelivr.net` 与 GitHub Raw 镜像。
-2. 在线播放的音频会自动写入本机 LRU 磁盘缓存（上限 300 MB），重听或单曲循环无需重复消耗流量；可在右上角齿轮 → **设置与更新** 中查看或清理在线音频缓存。
-3. 如手机中存有本地音频，也可以点右上角的音乐图标或进入「本地」标签授权扫描媒体库、手动选择文件或文件夹。应用会依据歌名、专辑、艺人和文件夹区分同名曲目，已匹配的曲目优先播放本地文件，移除手动关联不会删除原文件。
-4. 点底部播放器展开控制面板，可以拖动进度、查看队列、切换列表循环、单曲循环或随机播放。后台支持系统媒体控件和耳机切歌。
+1. **在线听歌（「专辑」标签）**：收纳全部 24 组专辑（支持按全部 / 录音室 / 现场录音 / 合集筛选），点击歌曲或「播放全部」即可通过 Media3 ExoPlayer 在线流式播放。默认音源遵循原项目 README 的规则：`https://testingcf.jsdelivr.net/gh/nj-lizhi/song@master/audio/${专辑名称}/${歌名}.mp3`（`108个关键词/青春` 自动使用对应的 `.flac` 文件），主线路不可达时自动回退至 `cdn.jsdelivr.net`、`fastly.jsdelivr.net` 与 GitHub Raw 镜像。
+2. **Live 现场视频（「现场」标签）**：内置原项目 4 场完整演唱会视频（2009 我爱南京跨年演唱会、2014 IO 跨年演唱会、2015 看见北京站直播实录、2018 洗心革面跨年演唱会），使用 Media3 HLS 引擎直接解码 `.js` 封装的 MPEG-TS 流，支持多 CDN 线路自动回退与手动切换、横屏全屏播放、倍速（0.75x–2.0x）、快进/快退 15 秒、观看进度自动记忆，并在开播时自动暂停后台音乐。
+3. **自动磁盘缓存**：在线播放的音频会自动写入本机 LRU 磁盘缓存（上限 300 MB），重听或单曲循环无需重复消耗流量；可在右上角齿轮 → **设置与更新** 中查看或清理在线音频缓存。
+4. **本地音乐兼容**：如手机中存有本地音频，也可以点右上角的音乐图标或进入「本地」标签授权扫描媒体库、手动选择文件或文件夹。应用会依据歌名、专辑、艺人和文件夹区分同名曲目，已匹配的曲目优先播放本地文件，移除手动关联不会删除原文件。
+5. 点底部播放器展开控制面板，可以拖动进度、查看队列、切换列表循环、单曲循环或随机播放。后台支持系统媒体控件和耳机切歌。
 
 ## 原版封面
 

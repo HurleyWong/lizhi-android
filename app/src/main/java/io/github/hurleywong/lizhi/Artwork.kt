@@ -43,10 +43,19 @@ object Artwork {
                 name to hash
             }
         }.also { catalog = it }
-        val id = index[album] ?: return null
-        return cache.get(id) ?: context.assets.open("covers/$id.png").use {
-            BitmapFactory.decodeStream(it)
-        }?.also { cache.put(id, it) }
+        val id = index[album]
+        if (id != null) {
+            return cache.get(id) ?: context.assets.open("covers/$id.png").use {
+                BitmapFactory.decodeStream(it)
+            }?.also { cache.put(id, it) }
+        }
+        val extra = when (album) {
+            "洗心革面" -> "live/xxgm.jpg"
+            else -> return null
+        }
+        return cache.get(extra) ?: runCatching {
+            context.assets.open(extra).use { BitmapFactory.decodeStream(it) }
+        }.getOrNull()?.also { cache.put(extra, it) }
     }
 }
 

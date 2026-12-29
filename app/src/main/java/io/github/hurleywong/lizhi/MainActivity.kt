@@ -79,10 +79,12 @@ private data class NavTab(val label: String, val icon: ImageVector)
 
 private val navTabs = listOf(
     NavTab("专辑", Icons.Rounded.Album),
-    NavTab("现场", Icons.Rounded.GraphicEq),
+    NavTab("现场", Icons.Rounded.SmartDisplay),
     NavTab("收藏", Icons.Rounded.Favorite),
     NavTab("本地", Icons.Rounded.Folder),
 )
+
+private val albumFilters = listOf("全部", "录音室", "现场录音", "合集")
 
 @Composable
 private fun Home(fold: FoldingFeature?, updater: Updater) {
@@ -102,8 +104,12 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
         tracks + files.filterNot { it.uri in keys }
     }
     val current by lib.current.collectAsState()
+    val videoController = rememberLiveVideoController(lib)
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var albumFilter by rememberSaveable { mutableIntStateOf(0) }
     var detail by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeVideoId by rememberSaveable { mutableStateOf<String?>(null) }
+    var videoFullscreen by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var player by rememberSaveable { mutableStateOf(false) }
@@ -126,8 +132,17 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
     }
 
     val grid = rememberLazyGridState()
-    val live = rememberLazyGridState()
-    val album = albums.firstOrNull { it.title == detail } ?: albums[if (tab == 1) 9 else 0]
+    val filteredAlbums = remember(albums, albumFilter) {
+        when (albumFilter) {
+            1 -> albums.filter { it.kind == "album" }
+            2 -> albums.filter { it.kind == "live" }
+            3 -> albums.filter { it.kind == "other" }
+            else -> albums
+        }
+    }
+    val album = albums.firstOrNull { it.title == detail } ?: filteredAlbums.firstOrNull() ?: albums.first()
+    val selectedVideo = liveVideos.firstOrNull { it.id == activeVideoId } ?: liveVideos[2]
+    val showVideoDetail = activeVideoId != null
     val showPlayer = player && current != null
     val trackScroll = key(album.title) { rememberLazyListState() }
     val context = LocalContext.current
@@ -176,9 +191,21 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
         }
     }
     val play: (Track, List<Track>) -> Unit = { t, list ->
+        videoController.pause()
         if (t.playable) lib.play(t, list) else scan(t.key)
     }
-    val openAlbum: (Album) -> Unit = { detail = it.title; player = false }
+    val openAlbum: (Album) -> Unit = {
+        videoController.pause()
+        activeVideoId = null
+        detail = it.title
+        player = false
+    }
+    val openVideo: (LiveVideo) -> Unit = {
+        detail = null
+        player = false
+        activeVideoId = it.id
+        videoController.open(it, autoPlay = true)
+    }
     val closeSearch = { query = ""; search = false }
 
     val browseHaze = rememberHazeState()
@@ -195,9 +222,11 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
         val table = horizontal && maxHeight >= 510.dp
         val split = wide || table
 
-        BackHandler(showPlayer || detail != null || search) {
+        BackHandler(videoFullscreen || showPlayer || showVideoDetail || detail != null || search) {
             when {
+                videoFullscreen -> videoFullscreen = false
                 showPlayer -> player = false
+                showVideoDetail -> { videoController.pause(); activeVideoId = null }
                 detail != null -> detail = null
                 search -> closeSearch()
             }
@@ -206,7 +235,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
         val browse: @Composable (Boolean, Boolean) -> Unit = { useTopInset, useBottomInset ->
             val topInset = if (useTopInset) statusTop else 0.dp
             val bottomInset = if (useBottomInset) navBottom else 0.dp
-            val showMiniInBrowse = !split && detail == null && !showPlayer && current != null
+            val showMiniInBrowse = !split && detail == null && !showVideoDetail && !showPlayer && current != null
             val contentTop = topInset + 72.dp
             val contentBottom = bottomInset + when {
                 search && showMiniInBrowse -> 96.dp
@@ -234,13 +263,22 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                             bottomPadding = contentBottom,
                         )
                     } else when (tab) {
-                        0, 1 -> AlbumGrid(
-                            items = albums.filter { if (tab == 1) it.kind == "live" else it.kind != "live" },
-                            state = if (tab == 0) grid else live,
-                            selected = if (split && !showPlayer) album.title else null,
+                        0 -> AlbumGrid(
+                            items = filteredAlbums,
+                            filter = albumFilter,
+                            onFilter = { albumFilter = it },
+                            state = grid,
+                            selected = if (split && !showPlayer && !showVideoDetail) album.title else null,
                             topPadding = contentTop,
                             bottomPadding = contentBottom,
                             open = openAlbum,
+                        )
+                        1 -> LiveVideoList(
+                            selectedId = if (split && !showPlayer) selectedVideo.id else activeVideoId,
+                            controller = videoController,
+                            topPadding = contentTop,
+                            bottomPadding = contentBottom,
+                            onSelect = openVideo,
                         )
                         2 -> Songs(
                             title = "我的收藏",
@@ -300,8 +338,8 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                                 )
                                 Text(
                                     text = when (tab) {
-                                        0 -> "录音室专辑 · 广场与零碎"
-                                        1 -> "演出现场录音"
+                                        0 -> "24 组专辑与现场录音"
+                                        1 -> "跨年演唱会与现场录像"
                                         2 -> "我的收藏"
                                         else -> "手机本地曲库"
                                     },
@@ -351,7 +389,12 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                         FloatingGlassNavBar(
                             selected = tab,
                             hazeState = browseHaze,
-                            onSelect = { tab = it; detail = null },
+                            onSelect = {
+                                if (tab == 1 && it != 1) videoController.pause()
+                                tab = it
+                                detail = null
+                                if (it != 1) activeVideoId = null
+                            },
                         )
                     }
                 }
@@ -370,6 +413,18 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                         close = { player = false },
                         queue = { queue = true },
                         settings = { settings = true },
+                    )
+                    showVideoDetail || (split && tab == 1 && detail == null) -> LiveVideoDetailScreen(
+                        video = selectedVideo,
+                        controller = videoController,
+                        split = split,
+                        attachSurface = !videoFullscreen,
+                        hazeState = detailHaze,
+                        topInset = topInset,
+                        bottomPadding = bottomInset + 24.dp,
+                        onBack = { videoController.pause(); activeVideoId = null },
+                        onSelect = openVideo,
+                        onFullscreen = { videoFullscreen = true },
                     )
                     split || detail != null -> key(album.title) {
                         Box(Modifier.fillMaxSize()) {
@@ -444,6 +499,13 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                 CircularProgressIndicator(Modifier.size(14.dp), color = TgAccentSoft, strokeWidth = 2.dp)
                 Text(progress, color = TgTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
+        }
+        if (videoFullscreen) {
+            FullscreenLiveVideoOverlay(
+                video = selectedVideo,
+                controller = videoController,
+                onExit = { videoFullscreen = false },
+            )
         }
     }
 
@@ -633,6 +695,8 @@ private fun SearchCapsule(
 @Composable
 private fun AlbumGrid(
     items: List<Album>,
+    filter: Int,
+    onFilter: (Int) -> Unit,
     state: LazyGridState,
     selected: String?,
     topPadding: Dp,
@@ -646,6 +710,31 @@ private fun AlbumGrid(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item(key = "album_filter_bar", span = { GridItemSpan(maxLineSpan) }) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                albumFilters.forEachIndexed { idx, label ->
+                    val active = idx == filter
+                    Text(
+                        text = label,
+                        color = if (active) Color.White else TgTextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (active) TgAccent else TgSurface)
+                            .border(0.7.dp, if (active) TgAccentSoft else TgBorder, CircleShape)
+                            .clickable { onFilter(idx) }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
         items(items, key = { it.title }) { a ->
             val isSelected = selected == a.title
             Column(

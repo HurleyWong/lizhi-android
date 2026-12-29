@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.hurleywong.lizhi"
         minSdk = 28
         targetSdk = 37
-        versionCode = 103
-        versionName = "0.3.0"
+        versionCode = 104
+        versionName = "0.4.0"
         buildConfigField("String", "REPO", "\"HurleyWong/lizhi-android\"")
     }
     buildFeatures {
@@ -61,6 +61,7 @@ dependencies {
     implementation("dev.chrisbanes.haze:haze-glass:$haze")
     val media3 = "1.11.2"
     implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-datasource:$media3")
     implementation("androidx.media3:media3-database:$media3")
     testImplementation("junit:junit:4.13.2")

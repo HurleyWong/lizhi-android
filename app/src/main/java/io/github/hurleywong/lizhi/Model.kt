@@ -30,6 +30,37 @@ fun onlineAudioMirrors(url: String): List<String> {
     )
 }
 
+data class LiveVideo(
+    val id: String,
+    val vol: String,
+    val title: String,
+    val year: String,
+    val venue: String,
+    val repo: String,
+    val coverKey: String,
+) {
+    val url get() = "https://testingcf.jsdelivr.net/gh/nj-lizhi/$repo@main/video/roadmap.js"
+}
+
+val liveVideos = listOf(
+    LiveVideo("kn-2009-wanj", "VOL.01", "2009 我爱南京跨年演唱会", "2009", "南京", "kn-2009-wanj", "我爱南京"),
+    LiveVideo("kn-2014-io", "VOL.02", "2014 IO 跨年演唱会", "2014", "南京", "kn-2014-io", "io"),
+    LiveVideo("kn-2015-kj", "VOL.03", "2015 看见北京站直播实录", "2015", "北京", "kn-2015-kj", "看见"),
+    LiveVideo("kn-2018-xxgm", "VOL.04", "2018 洗心革面跨年演唱会", "2018", "欧拉艺术空间", "kn-2018-xxgm", "洗心革面"),
+)
+
+fun liveVideoMirrors(url: String): List<String> {
+    val prefix = "https://testingcf.jsdelivr.net/gh/nj-lizhi/"
+    if (!url.startsWith(prefix)) return listOf(url)
+    val rest = url.removePrefix(prefix)
+    return listOf(
+        url,
+        "https://cdn.jsdelivr.net/gh/nj-lizhi/$rest",
+        "https://fastly.jsdelivr.net/gh/nj-lizhi/$rest",
+        "https://raw.githubusercontent.com/nj-lizhi/${rest.replace("@main/", "/main/")}",
+    )
+}
+
 data class Track(val title: String, val album: String, val artist: String = "李志",
                  val uri: String = "", val length: Long = 0, val grant: String = "") {
     val key get() = "$album\u001f$title"
@@ -91,6 +122,15 @@ fun versionIsNewer(candidate: String, current: String): Boolean {
 fun formatTime(ms: Long): String {
     val s = ms.coerceAtLeast(0) / 1000
     return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
+}
+
+fun formatDuration(ms: Long): String {
+    val total = ms.coerceAtLeast(0) / 1000
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "$h:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
+    else "$m:${s.toString().padStart(2, '0')}"
 }
 
 fun parseChecksum(line: String, filename: String): String {

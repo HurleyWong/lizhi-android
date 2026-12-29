@@ -113,6 +113,16 @@ class Library(private val app: Application) {
         else app.startService(intent)
     }
 
+    fun pausePlayback() {
+        if (playing.value || buffering.value) command("pause")
+    }
+
+    fun videoPosition(id: String): Long = prefs.getLong("video_pos_$id", 0L).coerceAtLeast(0L)
+
+    fun saveVideoPosition(id: String, ms: Long) {
+        prefs.edit { putLong("video_pos_$id", ms.coerceAtLeast(0L)) }
+    }
+
     fun play(t: Track, list: List<Track>) {
         if (!t.playable) return
         queue.value = list.filter { it.playable }.distinctBy { it.uri }.ifEmpty { listOf(t) }

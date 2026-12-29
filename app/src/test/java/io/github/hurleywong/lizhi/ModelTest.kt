@@ -84,6 +84,26 @@ class ModelTest {
         assertEquals("0:00",formatTime(-1))
         assertEquals("3:05",formatTime(185999))
         assertEquals("62:00",formatTime(3720000))
+        assertEquals("0:00", formatDuration(-1))
+        assertEquals("14:08", formatDuration(848_000))
+        assertEquals("2:42:25", formatDuration(9_745_000))
+    }
+
+    @Test fun liveConcertVideosAndMirrors() {
+        assertEquals(4, liveVideos.size)
+        assertEquals(4, liveVideos.map { it.id }.distinct().size)
+        assertTrue(liveVideos.all { it.url.startsWith("https://testingcf.jsdelivr.net/gh/nj-lizhi/") })
+        assertTrue(liveVideos.all { it.url.endsWith("@main/video/roadmap.js") })
+        val first = liveVideos.first()
+        assertEquals(
+            listOf(
+                "https://testingcf.jsdelivr.net/gh/nj-lizhi/kn-2009-wanj@main/video/roadmap.js",
+                "https://cdn.jsdelivr.net/gh/nj-lizhi/kn-2009-wanj@main/video/roadmap.js",
+                "https://fastly.jsdelivr.net/gh/nj-lizhi/kn-2009-wanj@main/video/roadmap.js",
+                "https://raw.githubusercontent.com/nj-lizhi/kn-2009-wanj/main/video/roadmap.js",
+            ),
+            liveVideoMirrors(first.url)
+        )
     }
 
     @Test fun albumCoversAreComplete() {

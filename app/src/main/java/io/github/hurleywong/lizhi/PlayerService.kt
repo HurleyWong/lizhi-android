@@ -167,6 +167,7 @@ class PlayerService : Service() {
         when (intent?.action) {
             "load" -> load()
             "toggle" -> if (lib.playing.value || lib.buffering.value) pause() else resume()
+            "pause" -> pause()
             "next" -> skip(1)
             "prev" -> skip(-1)
             "seek" -> seek(intent.getLongExtra("seek", 0L))
