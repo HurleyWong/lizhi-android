@@ -224,7 +224,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                     0,1 -> AlbumGrid(albums.filter { if (tab == 1) it.kind == "live" else it.kind != "live" },
                         if (tab == 0) grid else live, if (split && !showPlayer) album.title else null, openAlbum)
                     2 -> Songs("我的收藏", all.filter { it.key in fav }, play, empty = "点击歌曲旁的心形图标即可收藏")
-                    3 -> Songs("本地音乐", files, play, { scan() }, { remove = it }, "自动识别手机中已有的李志歌曲")
+                    3 -> Songs("本地音乐", files, play, { scan() }, { remove = it }, "可选：自动识别手机中已有的李志歌曲")
                 }
             }
         }
@@ -233,15 +233,10 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                 Box(Modifier.weight(1f)) {
                     if (showPlayer) NowPlaying(current!!, { player = false }, { queue = true }, { settings = true })
                     else if (split || detail != null) key(album.title) {
-                        AlbumDetail(album, split, trackScroll, { detail = null }, play, openAdd) { scan(album.title) }
+                        AlbumDetail(album, split, trackScroll, { detail = null }, play, openAdd)
                     } else browse()
                 }
-                if (!showPlayer) {
-                    if (current != null) MiniPlayer(current!!, { player = true }, { queue = true })
-                    else if (!split && detail == null && tab != 3 && !search && files.isEmpty()) {
-                        DiscoverBar(progress, access) { scan() }
-                    }
-                }
+                if (!showPlayer && current != null) MiniPlayer(current!!, { player = true }, { queue = true })
             }
         }
         when {
@@ -265,7 +260,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
             }
             else -> right()
         }
-        if (progress != null && (current != null || split || detail != null || tab == 3 || search || files.isNotEmpty())) {
+        if (progress != null) {
             Text(progress, Modifier.align(Alignment.TopCenter).padding(8.dp)
                 .background(Panel, CircleShape).padding(12.dp), color = Ember)
         }
@@ -282,7 +277,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                         permissionDenied -> "未获得音乐访问权限。你可以只选择指定文件，也可以在系统设置中允许访问音乐和音频。"
                         missingAlbum != null -> "手机音乐中没有找到《$missingAlbum》的录音。可以选择已授权的音乐文件夹。"
                         requested != null -> "手机音乐中没有找到这首歌。可选择自己的音频文件播放。"
-                        else -> "允许读取音乐后，应用会自动识别手机里已有的李志歌曲。文件与匹配结果只留在设备上。"
+                        else -> "全部曲目已支持直接在线播放。若手机中存有本地音频，也可授权扫描或手动导入，已匹配的曲目会优先使用本地文件播放。"
                     })
                     if (requested == null) {
                         if (!permissionDenied) Button({ cancel(); scan() },Modifier.fillMaxWidth()) {
@@ -332,7 +327,7 @@ private fun AlbumGrid(items: List<Album>, state: LazyGridState, selected: String
                 Cover(a.title,Modifier.fillMaxWidth().aspectRatio(1f).then(border).clip(Shape))
                 Spacer(Modifier.height(9.dp))
                 Title(a.title, size = 16)
-                Muted(listOf(a.year, "${a.tracks.size} 首", if (a.available > 0) "可播 ${a.available}" else "")
+                Muted(listOf(a.year, "${a.tracks.size} 首", if (a.localCount > 0) "本地 ${a.localCount}" else "")
                     .filter { it.isNotBlank() }.joinToString("  ·  "))
             }
         }

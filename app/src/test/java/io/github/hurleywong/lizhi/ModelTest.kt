@@ -12,7 +12,37 @@ class ModelTest {
         assertEquals(24, albums.size)
         assertEquals(291, songs.size)
         assertEquals(songs.size, songs.distinctBy { it.key }.size)
-        assertTrue(songs.none { it.playable })
+        assertEquals(songs.size, songs.distinctBy { it.uri }.size)
+        assertTrue(songs.all { it.playable && it.isOnline && !it.isLocal })
+        assertEquals(1, songs.count { it.uri.endsWith(".flac") })
+        assertEquals(290, songs.count { it.uri.endsWith(".mp3") })
+        assertTrue(songs.all { it.uri.startsWith("$ONLINE_AUDIO_BASE/") })
+        assertTrue(songs.all { it.uri.all { ch -> ch.code in 0x21..0x7e } })
+    }
+
+    @Test fun onlineAudioUrlsAndMirrors() {
+        val reHe = albums.first { it.title == "1701" }.tracks.first { it.title == "热河" }
+        assertEquals("$ONLINE_AUDIO_BASE/1701/%E7%83%AD%E6%B2%B3.mp3", reHe.uri)
+
+        val heyJude = albums.first { it.title == "8" }.tracks.first { it.title == "Hey Jude" }
+        assertEquals("$ONLINE_AUDIO_BASE/8/Hey%20Jude.mp3", heyJude.uri)
+
+        val qingChun = albums.first { it.title == "108个关键词" }.tracks.first { it.title == "青春" }
+        assertEquals(
+            "$ONLINE_AUDIO_BASE/108%E4%B8%AA%E5%85%B3%E9%94%AE%E8%AF%8D/%E9%9D%92%E6%98%A5.flac",
+            qingChun.uri
+        )
+
+        assertEquals(
+            listOf(
+                "https://testingcf.jsdelivr.net/gh/nj-lizhi/song@master/audio/1701/%E7%83%AD%E6%B2%B3.mp3",
+                "https://cdn.jsdelivr.net/gh/nj-lizhi/song@master/audio/1701/%E7%83%AD%E6%B2%B3.mp3",
+                "https://fastly.jsdelivr.net/gh/nj-lizhi/song@master/audio/1701/%E7%83%AD%E6%B2%B3.mp3",
+                "https://raw.githubusercontent.com/nj-lizhi/song/main/audio/1701/%E7%83%AD%E6%B2%B3.mp3",
+            ),
+            onlineAudioMirrors(reHe.uri)
+        )
+        assertEquals(listOf("content://media/1"), onlineAudioMirrors("content://media/1"))
     }
 
     @Test fun albumResolvesDuplicateTitles() {

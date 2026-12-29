@@ -3,19 +3,35 @@ package io.github.hurleywong.lizhi
 import android.app.*
 import android.content.*
 import android.graphics.Bitmap
-import androidx.core.graphics.scale
-import android.media.*
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
-import androidx.core.net.toUri
-import android.os.*
+import android.os.Build
+import androidx.annotation.OptIn
+import androidx.core.graphics.scale
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.extractor.DefaultExtractorsFactory
 import kotlinx.coroutines.*
 
+@OptIn(UnstableApi::class)
 class PlayerService : Service() {
     private val lib get() = (application as LizhiApp).library
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+    private val media3Attributes = Media3AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
     private val manager by lazy { getSystemService(AudioManager::class.java) }
     private var focusHeld = false
     private var resumeOnGain = false
@@ -23,10 +39,10 @@ class PlayerService : Service() {
         .setAudioAttributes(attributes).setOnAudioFocusChangeListener { change ->
             when (change) {
                 AudioManager.AUDIOFOCUS_GAIN -> {
-                    player?.setVolume(1f, 1f)
+                    player.volume = 1f
                     if (resumeOnGain) resume()
                 }
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player?.setVolume(0.25f, 0.25f)
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player.volume = 0.25f
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (lib.playing.value) pause(true)
                 AudioManager.AUDIOFOCUS_LOSS -> pause()
             }
@@ -35,11 +51,68 @@ class PlayerService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) { pause() }
     }
     private lateinit var session: MediaSession
-    private var player: MediaPlayer? = null
+    private lateinit var player: ExoPlayer
+    private lateinit var onlineFactory: ProgressiveMediaSource.Factory
+    private lateinit var localFactory: ProgressiveMediaSource.Factory
     private var cover: Bitmap? = null
+    private var activeTrack: Track? = null
+    private var mirrors: List<String> = emptyList()
+    private var mirrorIndex = 0
+    private var loadToken = 0
     private var ready = false
     private var timeout: Job? = null
-    private var preparing: Job? = null
+    private var coverJob: Job? = null
+
+    private val playerListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            when (playbackState) {
+                Player.STATE_BUFFERING -> if (player.playWhenReady) {
+                    lib.buffering.value = true
+                    lib.playing.value = false
+                    publish()
+                }
+                Player.STATE_READY -> {
+                    ready = true
+                    val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                    if (dur > 0L) {
+                        lib.duration.value = dur
+                        activeTrack?.let { lib.recordDuration(it.key, dur) }
+                    }
+                    lib.buffering.value = false
+                    lib.playing.value = player.isPlaying
+                    publish()
+                    if (!player.playWhenReady) stopForeground(STOP_FOREGROUND_DETACH)
+                }
+                Player.STATE_ENDED -> skip(1, true)
+                Player.STATE_IDLE -> Unit
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!ready) return
+            lib.playing.value = isPlaying
+            if (isPlaying) {
+                lib.buffering.value = false
+                timeout?.cancel()
+            }
+            publish()
+            if (!isPlaying && !lib.buffering.value) stopForeground(STOP_FOREGROUND_DETACH)
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val track = activeTrack ?: lib.current.value
+            if (track != null && track.isOnline && mirrorIndex + 1 < mirrors.size) {
+                mirrorIndex++
+                ready = false
+                lib.buffering.value = true
+                lib.playing.value = false
+                publish()
+                prepareMirror(track)
+            } else {
+                failed(track)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?) = null
 
@@ -50,6 +123,14 @@ class PlayerService : Service() {
         val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(unplugged, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(unplugged, filter)
+        val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
+        onlineFactory = ProgressiveMediaSource.Factory(AudioCache.dataSourceFactory(applicationContext), extractors)
+        localFactory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(applicationContext), extractors)
+        player = ExoPlayer.Builder(this)
+            .setAudioAttributes(media3Attributes, false)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+        player.addListener(playerListener)
         session = MediaSession(this, "Lizhi")
         session.setCallback(object : MediaSession.Callback() {
             override fun onPlay() = resume()
@@ -64,9 +145,15 @@ class PlayerService : Service() {
             var ticks = 0
             while (isActive) {
                 delay(500)
-                if (ready && lib.playing.value) {
-                    player?.let { lib.position.value = it.currentPosition.toLong() }
-                    if (++ticks % 10 == 0) lib.savePosition()
+                if (ready && (lib.playing.value || lib.buffering.value)) {
+                    lib.position.value = player.currentPosition.coerceAtLeast(0L)
+                    lib.buffered.value = player.bufferedPosition.coerceAtLeast(0L)
+                    val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                    if (dur > 0L) {
+                        lib.duration.value = dur
+                        activeTrack?.let { lib.recordDuration(it.key, dur) }
+                    }
+                    if (lib.playing.value && ++ticks % 10 == 0) lib.savePosition()
                 }
             }
         }
@@ -91,87 +178,110 @@ class PlayerService : Service() {
     private fun skip(step: Int, auto: Boolean = false) {
         val list = lib.queue.value
         if (list.isEmpty()) return
-        val idx = list.indexOfFirst { it.uri == lib.current.value?.uri }
-        lib.current.value = list[nextIndex(list.size, idx, step, lib.mode.value, auto)]
+        val idx = list.indexOfFirst { it.uri == lib.current.value?.uri }.coerceAtLeast(0)
+        val next = list[nextIndex(list.size, idx, step, lib.mode.value, auto)]
+        lib.current.value = next
         lib.position.value = 0L
-        lib.duration.value = lib.current.value?.length ?: 0L
+        lib.buffered.value = 0L
+        lib.duration.value = next.length.takeIf { it > 0L } ?: lib.durations.value[next.key] ?: 0L
         lib.savePosition()
         load()
     }
 
-    private fun failed() {
-        lib.message("音频无法播放，请重新导入或检查文件格式")
+    private fun failed(track: Track?) {
+        lib.buffering.value = false
+        lib.playing.value = false
+        val msg = if (track?.isOnline == true) "在线播放失败，请检查网络或稍后重试"
+            else "音频无法播放，请重新导入或检查文件格式"
+        lib.message(msg)
         stopSelf()
+    }
+
+    private fun requestFocus(): Boolean {
+        if (!focusHeld) {
+            focusHeld = manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+        return focusHeld
     }
 
     private fun load() {
         val track = lib.current.value ?: return
+        val token = ++loadToken
         timeout?.cancel()
-        preparing?.cancel()
-        player?.release()
-        player = null
+        coverJob?.cancel()
+        activeTrack = track
         ready = false
         cover = null
         lib.buffering.value = true
         lib.playing.value = false
+        lib.buffered.value = 0L
         publish()
-        preparing = scope.launch {
-            // Providers may be remote. Open descriptors away from the main thread.
-            var afd: android.content.res.AssetFileDescriptor? = null
-            try {
-                cover = withContext(Dispatchers.IO) {
-                    afd = contentResolver.openAssetFileDescriptor(track.uri.toUri(), "r")
-                    Artwork.bitmap(applicationContext, track.album)?.let {
-                        it.scale(320, 320)
-                    }
-                }
-                val mp = MediaPlayer()
-                player = mp
-                mp.setAudioAttributes(attributes)
-                mp.setWakeMode(this@PlayerService, PowerManager.PARTIAL_WAKE_LOCK)
-                mp.setOnErrorListener { p, _, _ -> if (p === player) failed(); true }
-                mp.setOnCompletionListener { if (it === player) skip(1, true) }
-                mp.setOnPreparedListener {
-                    if (it !== player) return@setOnPreparedListener
-                    ready = true
-                    lib.duration.value = it.duration.toLong().coerceAtLeast(0)
-                    if (lib.position.value > 0) seek(lib.position.value)
-                    if (lib.buffering.value) resume()
-                }
-                mp.setDataSource(requireNotNull(afd))
-                mp.prepareAsync()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                failed()
-            } finally {
-                afd?.close()
+        coverJob = scope.launch {
+            val art = withContext(Dispatchers.IO) {
+                Artwork.bitmap(applicationContext, track.album)?.scale(320, 320)
+            }
+            if (token == loadToken) {
+                cover = art
+                publish()
+                if (!lib.playing.value && !lib.buffering.value) stopForeground(STOP_FOREGROUND_DETACH)
             }
         }
+        if (!requestFocus()) {
+            pause()
+            return
+        }
+        mirrors = if (track.isOnline) onlineAudioMirrors(track.uri) else listOf(track.uri)
+        mirrorIndex = 0
+        prepareMirror(track)
+    }
+
+    private fun prepareMirror(track: Track) {
+        val url = mirrors[mirrorIndex]
+        val source = if (track.isOnline) {
+            val item = MediaItem.Builder().setUri(url).setCustomCacheKey(track.key).build()
+            onlineFactory.createMediaSource(item)
+        } else {
+            localFactory.createMediaSource(MediaItem.fromUri(url))
+        }
+        val startPos = lib.position.value.coerceAtLeast(0L)
+        player.stop()
+        player.clearMediaItems()
+        player.setMediaSource(source, startPos)
+        player.volume = 1f
+        player.playWhenReady = true
+        player.prepare()
     }
 
     private fun resume() {
         resumeOnGain = false
-        if (!ready) { load(); return }
+        if (!ready || player.playbackState == Player.STATE_IDLE || activeTrack?.uri != lib.current.value?.uri) {
+            load()
+            return
+        }
         timeout?.cancel()
         publish()
-        if (!focusHeld) {
-            focusHeld = manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-            if (!focusHeld) { pause(); return }
+        if (!requestFocus()) {
+            pause()
+            return
         }
-        player?.setVolume(1f, 1f)
-        player?.start()
-        lib.playing.value = true
-        lib.buffering.value = false
+        player.volume = 1f
+        player.playWhenReady = true
+        if (player.playbackState == Player.STATE_BUFFERING) {
+            lib.buffering.value = true
+            lib.playing.value = false
+        } else {
+            lib.playing.value = true
+            lib.buffering.value = false
+        }
         publish()
     }
 
     private fun pause(transient: Boolean = false) {
         resumeOnGain = transient
         if (ready && lib.playing.value) {
-            player?.pause()
-            lib.position.value = player?.currentPosition?.toLong() ?: lib.position.value
+            lib.position.value = player.currentPosition.coerceAtLeast(0L)
         }
+        player.playWhenReady = false
         lib.playing.value = false
         lib.buffering.value = false
         lib.savePosition()
@@ -183,12 +293,14 @@ class PlayerService : Service() {
     }
 
     private fun seek(target: Long) {
-        lib.position.value = target.coerceIn(0L, lib.duration.value)
-        if (ready) player?.seekTo(lib.position.value, MediaPlayer.SEEK_CLOSEST)
+        val maxDur = lib.duration.value.coerceAtLeast(0L)
+        val clamped = if (maxDur > 0L) target.coerceIn(0L, maxDur) else target.coerceAtLeast(0L)
+        lib.position.value = clamped
+        if (ready) player.seekTo(clamped)
         lib.savePosition()
         if (ready) {
             publish()
-            if (!lib.playing.value) stopForeground(STOP_FOREGROUND_DETACH)
+            if (!lib.playing.value && !lib.buffering.value) stopForeground(STOP_FOREGROUND_DETACH)
         } else if (!lib.buffering.value) stopSelf()
     }
 
@@ -239,13 +351,14 @@ class PlayerService : Service() {
     }
 
     override fun onDestroy() {
+        loadToken++
         scope.cancel()
         lib.savePosition()
         lib.playing.value = false
         lib.buffering.value = false
         abandon()
-        player?.release()
-        player = null
+        player.removeListener(playerListener)
+        player.release()
         session.release()
         unregisterReceiver(unplugged)
         stopForeground(STOP_FOREGROUND_REMOVE)

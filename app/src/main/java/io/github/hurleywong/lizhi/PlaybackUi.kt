@@ -17,7 +17,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 
 @Composable
-fun AlbumDetail(a: Album, split: Boolean, state: LazyListState, back: () -> Unit, play: (Track, List<Track>) -> Unit, add: () -> Unit, scan: () -> Unit) {
+fun AlbumDetail(a: Album, split: Boolean, state: LazyListState, back: () -> Unit, play: (Track, List<Track>) -> Unit, add: () -> Unit) {
     Column {
         Row(Modifier.fillMaxWidth().padding(start = if (split) 20.dp else 4.dp, top = 6.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -35,16 +35,11 @@ fun AlbumDetail(a: Album, split: Boolean, state: LazyListState, back: () -> Unit
                             Text(a.title, color = Paper, fontSize = 21.sp, lineHeight=28.sp, fontWeight=FontWeight.Bold)
                             Spacer(Modifier.height(8.dp))
                             Muted(listOf("李志",a.year).filter { it.isNotBlank() }.joinToString("  ·  "))
-                            Muted("${a.tracks.size} 首" + if (a.available > 0) "  ·  可播 ${a.available} 首" else "")
+                            Muted("${a.tracks.size} 首" + if (a.localCount > 0) "  ·  本地 ${a.localCount} 首" else "")
                         }
                     }
                     Spacer(Modifier.height(18.dp))
-                    if (a.available > 0) PlayListButton(a.tracks, play)
-                    else Button(scan, Modifier.fillMaxWidth().height(46.dp)) {
-                        Icon(Icons.Rounded.PlayArrow, null)
-                        Spacer(Modifier.width(7.dp))
-                        Text("查找并播放这张专辑",fontWeight = FontWeight.Bold)
-                    }
+                    PlayListButton(a.tracks, play)
                 }
             }
             list(a.tracks, play)
@@ -97,7 +92,9 @@ private fun LazyListScope.list(tracks: List<Track>, play: (Track,List<Track>) ->
     itemsIndexed(tracks) { i, t ->
         val lib = LocalLibrary.current
         val current by lib.current.collectAsState()
+        val durations by lib.durations.collectAsState()
         val selected = current?.uri == t.uri
+        val length = t.length.takeIf { it > 0L } ?: durations[t.key] ?: 0L
         Row(Modifier.fillMaxWidth().clickable { play(t,tracks) }.padding(start=17.dp, end=7.dp)
             .heightIn(min = 60.dp),verticalAlignment=Alignment.CenterVertically) {
             if (album) {
@@ -115,8 +112,8 @@ private fun LazyListScope.list(tracks: List<Track>, play: (Track,List<Track>) ->
                 if (album) Muted(t.album)
             }
             if (t.playable) {
-                if (remove != null && !t.fromDevice) Tool(Icons.Rounded.RemoveCircleOutline,"移除关联",Dusk,19) { remove(t) }
-                else Text(formatTime(t.length),color=Dusk,fontFamily=Mono,fontSize=11.sp)
+                if (remove != null && t.isLocal && !t.fromDevice) Tool(Icons.Rounded.RemoveCircleOutline,"移除关联",Dusk,19) { remove(t) }
+                else if (length > 0L) Text(formatTime(length),color=Dusk,fontFamily=Mono,fontSize=11.sp)
             } else Tool(Icons.Rounded.PlayCircleOutline,"查找并播放",Dusk,21) { play(t,tracks) }
             Heart(t)
         }
@@ -133,25 +130,11 @@ private fun Heart(t: Track) {
 }
 
 @Composable
-fun DiscoverBar(progress: String?, access: Boolean, add: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=9.dp).background(Panel,Shape)
-        .clip(Shape).clickable(enabled=progress==null,onClick=add).padding(horizontal=15.dp,vertical=13.dp),
-        verticalAlignment=Alignment.CenterVertically) {
-        Icon(Icons.Rounded.LibraryMusic,null,Modifier.size(26.dp),tint=Ember)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Title(progress ?: if (access) "刷新手机音乐" else "自动识别手机音乐",size=15)
-            Muted("匹配曲库中的李志歌曲")
-        }
-        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint=Paper)
-    }
-}
-
-@Composable
 fun MiniPlayer(t: Track, open: () -> Unit, queue: () -> Unit) {
     val lib = LocalLibrary.current
     val position by lib.position.collectAsState()
     val duration by lib.duration.collectAsState()
+    val buffering by lib.buffering.collectAsState()
     Column(Modifier.padding(horizontal=10.dp, vertical=7.dp).clip(Shape).background(Panel).clickable(onClick = open)) {
         Row(Modifier.fillMaxWidth().padding(7.dp), verticalAlignment=Alignment.CenterVertically) {
             Cover(t.album,Modifier.size(48.dp).clip(Shape))
@@ -160,8 +143,12 @@ fun MiniPlayer(t: Track, open: () -> Unit, queue: () -> Unit) {
             Play(false)
             Tool(Icons.AutoMirrored.Rounded.QueueMusic,"播放队列",click=queue)
         }
-        LinearProgressIndicator({ (position.toFloat() / duration.coerceAtLeast(1L)).coerceIn(0f,1f) },
-            Modifier.fillMaxWidth().height(2.dp),color=Ember,trackColor=Color(0xff484543))
+        if (buffering && duration == 0L) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color=Ember, trackColor=Color(0xff484543))
+        } else {
+            LinearProgressIndicator({ (position.toFloat() / duration.coerceAtLeast(1L)).coerceIn(0f,1f) },
+                Modifier.fillMaxWidth().height(2.dp),color=Ember,trackColor=Color(0xff484543))
+        }
     }
 }
 
@@ -200,7 +187,7 @@ fun NowPlaying(t: Track, close: () -> Unit, queue: () -> Unit, settings: () -> U
                     Column(Modifier.weight(1f)) {
                         Title(t.title,size=24)
                         Spacer(Modifier.height(4.dp))
-                        Muted("${t.artist}  ·  ${t.album}")
+                        Muted("${t.artist}  ·  ${t.album}  ·  ${if (t.isLocal) "本地" else "在线"}")
                     }
                     Heart(t)
                 }
@@ -230,6 +217,7 @@ private fun Seek(t: Track) {
     val lib = LocalLibrary.current
     val position by lib.position.collectAsState()
     val duration by lib.duration.collectAsState()
+    val buffering by lib.buffering.collectAsState()
     var drag by remember(t) { mutableStateOf<Float?>(null) }
     val value = drag ?: position.toFloat().coerceIn(0f,duration.toFloat().coerceAtLeast(1f))
     Slider(value, { drag = it }, colors=SliderDefaults.colors(inactiveTrackColor=Color(0xff4a4744)), enabled = duration > 0L, valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
@@ -239,7 +227,8 @@ private fun Seek(t: Track) {
         })
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
         Text(formatTime(value.toLong()),color=Dusk,fontFamily=Mono,fontSize=12.sp)
-        Text(formatTime(duration),color=Dusk,fontFamily=Mono,fontSize=12.sp)
+        Text(if (duration > 0L) formatTime(duration) else if (buffering) "缓冲中…" else "--:--",
+            color=Dusk,fontFamily=Mono,fontSize=12.sp)
     }
 }
 

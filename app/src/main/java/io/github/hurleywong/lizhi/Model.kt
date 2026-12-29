@@ -1,18 +1,57 @@
 package io.github.hurleywong.lizhi
 
+const val ONLINE_AUDIO_BASE = "https://testingcf.jsdelivr.net/gh/nj-lizhi/song@master/audio"
+
+fun encodePathSegment(segment: String): String {
+    val out = StringBuilder(segment.length * 2)
+    val hex = "0123456789ABCDEF"
+    for (b in segment.toByteArray(Charsets.UTF_8)) {
+        val c = b.toInt() and 0xff
+        val unreserved = (c in 'A'.code..'Z'.code) || (c in 'a'.code..'z'.code) ||
+            (c in '0'.code..'9'.code) || c == '-'.code || c == '.'.code || c == '_'.code || c == '~'.code
+        if (unreserved) out.append(c.toChar())
+        else out.append('%').append(hex[c ushr 4]).append(hex[c and 0x0f])
+    }
+    return out.toString()
+}
+
+fun onlineAudioUrl(album: String, title: String, ext: String = "mp3"): String =
+    "$ONLINE_AUDIO_BASE/${encodePathSegment(album)}/${encodePathSegment("$title.$ext")}"
+
+fun onlineAudioMirrors(url: String): List<String> {
+    val prefix = "$ONLINE_AUDIO_BASE/"
+    if (!url.startsWith(prefix)) return listOf(url)
+    val suffix = url.removePrefix(prefix)
+    return listOf(
+        url,
+        "https://cdn.jsdelivr.net/gh/nj-lizhi/song@master/audio/$suffix",
+        "https://fastly.jsdelivr.net/gh/nj-lizhi/song@master/audio/$suffix",
+        "https://raw.githubusercontent.com/nj-lizhi/song/main/audio/$suffix",
+    )
+}
+
 data class Track(val title: String, val album: String, val artist: String = "李志",
                  val uri: String = "", val length: Long = 0, val grant: String = "") {
     val key get() = "$album\u001f$title"
     val playable get() = uri.isNotEmpty()
+    val isOnline get() = uri.startsWith("https://") || uri.startsWith("http://")
+    val isLocal get() = uri.startsWith("content://")
 }
 
 data class Album(val title: String, val year: String, val kind: String, val tracks: List<Track>) {
     val available get() = tracks.count { it.playable }
+    val localCount get() = tracks.count { it.isLocal }
 }
 
 fun parseCatalog(lines: List<String>) = lines.filter { it.isNotBlank() }.map {
     val f = it.split('\t')
-    Album(f[0], f[1], f[2], f.drop(3).map { title -> Track(title, f[0]) })
+    val album = f[0]
+    Album(album, f[1], f[2], f.drop(3).map { entry ->
+        val split = entry.lastIndexOf('|')
+        val title = if (split > 0) entry.substring(0, split) else entry
+        val ext = if (split > 0) entry.substring(split + 1) else "mp3"
+        Track(title, album, uri = onlineAudioUrl(album, title, ext))
+    })
 }
 
 private fun clean(s: String) = s.lowercase().replace(separator, "")

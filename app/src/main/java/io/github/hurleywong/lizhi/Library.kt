@@ -23,8 +23,10 @@ class Library(private val app: Application) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val resolver get() = app.contentResolver
     val catalog = parseCatalog(app.assets.open("catalog.tsv").bufferedReader().use { it.readLines() })
+    private val catalogByUri = catalog.flatMap { it.tracks }.associateBy { it.uri }
     val favorites = MutableStateFlow(prefs.getStringSet("favorites", null)?.toSet().orEmpty())
     val progress = MutableStateFlow<String?>(null)
+    val durations = MutableStateFlow<Map<String, Long>>(emptyMap())
 
     private fun restore(): List<Track> = runCatching {
         val saved = JSONArray(prefs.getString("tracks", "[]"))
@@ -51,12 +53,13 @@ class Library(private val app: Application) {
                 if (files.value != combined) {
                     persist(combined)
                     val byUri = combined.associateBy { it.uri }
-                    queue.value = queue.value.mapNotNull { byUri[it.uri] }
+                    queue.value = queue.value.mapNotNull { byUri[it.uri] ?: catalogByUri[it.uri] }
                     prefs.edit { putString("queue", queue.value.joinToString("\n") { it.uri }) }
                     if (current.value?.let { it.fromDevice && it.uri !in byUri } == true) {
                         app.stopService(Intent(app, PlayerService::class.java))
                         current.value = null
                         position.value = 0L
+                        buffered.value = 0L
                         savePosition()
                     }
                 }
@@ -71,14 +74,24 @@ class Library(private val app: Application) {
     }
 
     val mode = MutableStateFlow(Mode.entries.firstOrNull { it.name == prefs.getString("mode", null) } ?: Mode.LOOP)
-    val queue = MutableStateFlow(prefs.getString("queue", null)?.split('\n')?.mapNotNull { id ->
-        files.value.find { it.uri == id }
-    }.orEmpty())
+    val queue = MutableStateFlow(run {
+        val localByUri = files.value.associateBy { it.uri }
+        prefs.getString("queue", null)?.split('\n')?.mapNotNull { id ->
+            localByUri[id] ?: catalogByUri[id]
+        }.orEmpty()
+    })
     val current = MutableStateFlow(queue.value.find { it.uri == prefs.getString("last", null) })
     val playing = MutableStateFlow(false)
     val buffering = MutableStateFlow(false)
     val position = MutableStateFlow(prefs.getLong("position", 0L))
+    val buffered = MutableStateFlow(0L)
     val duration = MutableStateFlow(current.value?.length ?: 0L)
+
+    fun recordDuration(key: String, ms: Long) {
+        if (ms > 0L && durations.value[key] != ms) {
+            durations.value = durations.value + (key to ms)
+        }
+    }
 
     fun message(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
 
@@ -105,7 +118,8 @@ class Library(private val app: Application) {
         queue.value = list.filter { it.playable }.distinctBy { it.uri }.ifEmpty { listOf(t) }
         current.value = t
         position.value = 0
-        duration.value = t.length
+        buffered.value = 0
+        duration.value = t.length.takeIf { it > 0L } ?: durations.value[t.key] ?: 0L
         prefs.edit { putString("queue", queue.value.joinToString("\n") { it.uri }) }
         savePosition()
         command("load")
@@ -130,9 +144,11 @@ class Library(private val app: Application) {
             app.stopService(Intent(app, PlayerService::class.java))
             current.value = null
             position.value = 0L
+            buffered.value = 0L
             savePosition()
         }
         queue.value = queue.value.filterNot { it.uri == track.uri }
+        prefs.edit { putString("queue", queue.value.joinToString("\n") { it.uri }) }
         persist(files.value.filterNot { it.uri == track.uri })
         if (track.grant.isNotEmpty() && files.value.none { it.grant == track.grant }) release(track.grant.toUri())
     }

@@ -9,15 +9,31 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private fun formatCacheSize(bytes: Long): String = when {
+    bytes <= 0L -> "暂无缓存"
+    bytes < 1024L * 1024L -> "%.0f KB".format(bytes / 1024.0)
+    else -> "%.1f MB".format(bytes / 1048576.0)
+}
 
 @Composable
 fun SettingsDialog(updater: Updater, close: () -> Unit) {
     val context = LocalContext.current
     val lib = LocalLibrary.current
     val state by updater.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var cacheBytes by remember { mutableLongStateOf(0L) }
+    var clearing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        cacheBytes = withContext(Dispatchers.IO) { AudioCache.sizeBytes(context) }
+    }
     fun install(ready: Update.Ready) {
         runCatching { context.startActivity(updater.installIntent(ready)) }.onFailure {
             updater.state.value = Update.Failure("无法打开安装程序，请重新下载或前往发布页安装。")
@@ -78,7 +94,26 @@ fun SettingsDialog(updater: Updater, close: () -> Unit) {
                 }
                 OutlinedButton({ visit("$base/releases/latest") },Modifier.fillMaxWidth()) { Text("查看发布页") }
                 HorizontalDivider()
-                Text("非官方播放器 · 曲目索引参考 turkyden/lizhi。经授权后自动识别手机音乐。音频、曲库和收藏保留在本机。",color=Dusk)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Title("在线音频缓存", size = 16)
+                        Muted(formatCacheSize(cacheBytes))
+                    }
+                    TextButton({
+                        clearing = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) { AudioCache.clear(context) }
+                            cacheBytes = withContext(Dispatchers.IO) { AudioCache.sizeBytes(context) }
+                            clearing = false
+                            lib.message("已清理在线音频缓存")
+                        }
+                    }, enabled = cacheBytes > 0L && !clearing) {
+                        Text(if (clearing) "清理中…" else "清理缓存")
+                    }
+                }
+                HorizontalDivider()
+                Text("非官方播放器 · 曲目与在线音源参考 turkyden/lizhi。支持在线流式播放、自动缓存与本地音乐识别。",color=Dusk)
                 TextButton({ visit(base) }) { Text("查看项目源码") }
             }
         },confirmButton={ TextButton(close) { Text("关闭") } })

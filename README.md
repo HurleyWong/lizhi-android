@@ -2,7 +2,7 @@
 
 [下载最新 APK](https://github.com/HurleyWong/lizhi-android/releases/latest) · [发布记录](https://github.com/HurleyWong/lizhi-android/releases) · [维护与签名](docs/RELEASING.md)
 
-一款面向手机和折叠屏的非官方 Android 播放器。当前版本为 **0.1.1**，支持 Android 9 及以上。应用内含 24 组专辑、现场与合集的 291 条曲目索引，授权后自动识别手机已有的音乐，在应用内直接播放。仓库和安装包均不含歌曲录音、歌词或第三方音源地址。
+一款面向手机和折叠屏的非官方 Android 播放器。当前版本为 **0.2.0**，支持 Android 9 及以上。应用内含 24 组专辑、现场与合集的 291 条曲目索引，参考 [turkyden/lizhi](https://github.com/turkyden/lizhi) 接入在线音源，开箱即可直接在线听歌，同时也支持识别和优先播放手机里的本地音乐。
 
 <p>
   <img src="docs/outer.jpg" alt="外屏专辑浏览" height="380">
@@ -11,12 +11,10 @@
 
 ## 开始听歌
 
-1. 打开专辑，点歌曲或「查找并播放这张专辑」。首次使用时，允许应用访问「音乐和音频」。应用通过 [Android 媒体库](https://developer.android.com/training/data-storage/shared/media) 查找已保存的录音，并播放匹配曲目。无需配置音源或逐首导入。
-2. 应用会依据歌名、专辑、艺人和文件夹区分同名曲目。比如 `Music/1701/06 热河.flac` 和 `Music/北京不插电/热河.flac` 会分别归入不同专辑。确认是李志、但无法判断版本的同名歌曲，在「本地」中显示为「未分类」。
-3. 再次打开应用时自动刷新。右上角的音乐图标也可以刷新曲库或选择文件。手动选择的录音优先使用，升级会保留既有绑定和收藏。
+1. 打开任意专辑或搜索曲目，直接点击歌曲或「播放全部」即可通过 Media3 ExoPlayer 在线流式播放。默认音源遵循原项目 README 的规则：`https://testingcf.jsdelivr.net/gh/nj-lizhi/song@master/audio/${专辑名称}/${歌名}.mp3`（`108个关键词/青春` 自动使用对应的 `.flac` 文件），主线路不可达时自动回退至 `cdn.jsdelivr.net`、`fastly.jsdelivr.net` 与 GitHub Raw 镜像。
+2. 在线播放的音频会自动写入本机 LRU 磁盘缓存（上限 300 MB），重听或单曲循环无需重复消耗流量；可在右上角齿轮 → **设置与更新** 中查看或清理在线音频缓存。
+3. 如手机中存有本地音频，也可以点右上角的音乐图标或进入「本地」标签授权扫描媒体库、手动选择文件或文件夹。应用会依据歌名、专辑、艺人和文件夹区分同名曲目，已匹配的曲目优先播放本地文件，移除手动关联不会删除原文件。
 4. 点底部播放器展开控制面板，可以拖动进度、查看队列、切换列表循环、单曲循环或随机播放。后台支持系统媒体控件和耳机切歌。
-
-**手机上没有对应录音时，曲目索引本身无法播放。** 可以通过系统文件选择器访问自己已授权的文件库。若不授予音乐访问权限，也可以只选择个别文件。移除手动关联不会删除原文件。
 
 ## 原版封面
 
@@ -36,7 +34,7 @@
 
 ## 开发
 
-使用 Kotlin、Jetpack Compose、WindowManager、MediaPlayer 和 MediaSession。建议使用 JDK 21、Android SDK Platform 37 和项目自带的 Gradle Wrapper。将 `ANDROID_HOME` 指向本地 SDK 或在 Android Studio 中打开工程。
+使用 Kotlin、Jetpack Compose、WindowManager、Media3 ExoPlayer 和 MediaSession。建议使用 JDK 21、Android SDK Platform 37 和项目自带的 Gradle Wrapper。将 `ANDROID_HOME` 指向本地 SDK 或在 Android Studio 中打开工程。
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug
