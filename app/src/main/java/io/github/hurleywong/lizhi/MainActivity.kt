@@ -1,33 +1,51 @@
 package io.github.hurleywong.lizhi
 
 import android.os.Bundle
-import androidx.activity.SystemBarStyle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.*
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.*
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.*
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.*
-import androidx.compose.ui.unit.*
-import androidx.window.layout.*
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.window.layout.FoldingFeature
+import androidx.window.layout.WindowInfoTracker
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.glass.hazeGlass
+import dev.chrisbanes.haze.glass.hazeGlassContainer
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
@@ -46,10 +64,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val fold by features.collectAsState(null)
             val app = application as LizhiApp
-            MaterialTheme(colorScheme = darkColorScheme(primary = Ember, onPrimary = Night,
-                surface = Panel, background = Night, onBackground = Paper, onSurface = Paper,
-                surfaceContainerHigh = Color(0xff2a2927), secondaryContainer = Color(0xff45362f),
-                onSecondaryContainer = Paper, surfaceVariant = Color(0xff46433f))) {
+            MaterialTheme(colorScheme = TgDarkColorScheme) {
                 CompositionLocalProvider(LocalLibrary provides app.library) {
                     Home(fold, app.updater)
                 }
@@ -59,23 +74,15 @@ class MainActivity : ComponentActivity() {
 }
 
 val LocalLibrary = staticCompositionLocalOf<Library> { error("Library missing") }
-val Shape = RoundedCornerShape(12.dp)
 
-@Composable
-fun Tool(icon: ImageVector, label: String, color: Color = Paper, size: Int = 24, click: () -> Unit) {
-    IconButton(click) { Icon(icon, label, Modifier.size(size.dp), tint = color) }
-}
+private data class NavTab(val label: String, val icon: ImageVector)
 
-@Composable
-fun Title(text: String, modifier: Modifier = Modifier, size: Int = 21) {
-    Text(text, modifier, color = Paper, fontSize = size.sp, lineHeight = (size + 7).sp,
-        fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-}
-
-@Composable
-fun Muted(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier, color = Dusk, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-}
+private val navTabs = listOf(
+    NavTab("专辑", Icons.Rounded.Album),
+    NavTab("现场", Icons.Rounded.GraphicEq),
+    NavTab("收藏", Icons.Rounded.Favorite),
+    NavTab("本地", Icons.Rounded.Folder),
+)
 
 @Composable
 private fun Home(fold: FoldingFeature?, updater: Updater) {
@@ -89,7 +96,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
         val linked = files.reversed().associateBy { it.key }
         lib.catalog.map { a -> a.copy(tracks = a.tracks.map { linked[it.key] ?: it }) }
     }
-    val all = remember(albums,files) {
+    val all = remember(albums, files) {
         val tracks = albums.flatMap { it.tracks }
         val keys = tracks.map { it.uri }.toSet()
         tracks + files.filterNot { it.uri in keys }
@@ -105,6 +112,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
     var adding by rememberSaveable { mutableStateOf(false) }
     var link by rememberSaveable { mutableStateOf<String?>(null) }
     var remove by remember { mutableStateOf<Track?>(null) }
+
     val one = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         val requested = all.find { it.key == link }
         if (uri != null && requested != null) lib.addFiles(listOf(uri), bind = requested)
@@ -116,6 +124,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
     val directory = rememberLauncherForActivityResult(OpenDocumentTree()) {
         if (it != null) lib.addFiles(listOf(it), true)
     }
+
     val grid = rememberLazyGridState()
     val live = rememberLazyGridState()
     val album = albums.firstOrNull { it.title == detail } ?: albums[if (tab == 1) 9 else 0]
@@ -138,7 +147,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                 val byKey = tracks.associateBy { it.key }
                 val list = group?.tracks.orEmpty().mapNotNull { byKey[it.key] }
                 val picked = if (target == group?.title) list.firstOrNull() else byKey[target]
-                if (picked != null) lib.play(picked,list)
+                if (picked != null) lib.play(picked, list)
                 else {
                     missingAlbum = group?.title?.takeIf { it == target }
                     link = if (target == group?.title) null else target
@@ -167,12 +176,17 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
         }
     }
     val play: (Track, List<Track>) -> Unit = { t, list ->
-        if (t.playable) lib.play(t,list) else scan(t.key)
+        if (t.playable) lib.play(t, list) else scan(t.key)
     }
     val openAlbum: (Album) -> Unit = { detail = it.title; player = false }
     val closeSearch = { query = ""; search = false }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Night).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    val browseHaze = rememberHazeState()
+    val detailHaze = rememberHazeState()
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(TgCanvas)) {
         val density = LocalDensity.current
         val horizontal = fold?.orientation == FoldingFeature.Orientation.HORIZONTAL &&
             fold.state == FoldingFeature.State.HALF_OPENED
@@ -180,6 +194,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
         val wide = maxWidth >= 640.dp || (vertical && maxWidth >= 560.dp)
         val table = horizontal && maxHeight >= 510.dp
         val split = wide || table
+
         BackHandler(showPlayer || detail != null || search) {
             when {
                 showPlayer -> player = false
@@ -187,148 +202,515 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                 search -> closeSearch()
             }
         }
-        val browse: @Composable () -> Unit = {
-            Column(Modifier.fillMaxSize()) {
-                if (!search) {
-                    Row(Modifier.fillMaxWidth().padding(start = 19.dp, end = 7.dp, top = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Album, null, Modifier.size(32.dp), tint = Ember)
-                        Spacer(Modifier.width(8.dp))
-                        Title("李志", Modifier.weight(1f), 27)
-                        Tool(Icons.Rounded.Search, "搜索") { search = true; detail = null }
-                        Tool(Icons.Rounded.LibraryMusic, "我的音乐", size = 23, click = openAdd)
-                        Tool(Icons.Rounded.Settings, "设置与检查更新", size = 22) { settings = true }
+
+        val browse: @Composable (Boolean, Boolean) -> Unit = { useTopInset, useBottomInset ->
+            val topInset = if (useTopInset) statusTop else 0.dp
+            val bottomInset = if (useBottomInset) navBottom else 0.dp
+            val showMiniInBrowse = !split && detail == null && !showPlayer && current != null
+            val contentTop = topInset + 72.dp
+            val contentBottom = bottomInset + when {
+                search && showMiniInBrowse -> 96.dp
+                search -> 24.dp
+                showMiniInBrowse -> 158.dp
+                else -> 88.dp
+            }
+
+            Box(Modifier.fillMaxSize().background(TgCanvas)) {
+                Box(Modifier.fillMaxSize().hazeSource(browseHaze)) {
+                    if (search) {
+                        val results = remember(all, query) {
+                            val q = query.trim()
+                            if (q.isEmpty()) all
+                            else all.filter {
+                                it.title.contains(q, true) || it.album.contains(q, true) || it.artist.contains(q, true)
+                            }
+                        }
+                        Songs(
+                            title = if (query.isBlank()) "全部曲目" else "搜索结果",
+                            tracks = results,
+                            play = play,
+                            empty = "没有匹配的曲目",
+                            topPadding = contentTop,
+                            bottomPadding = contentBottom,
+                        )
+                    } else when (tab) {
+                        0, 1 -> AlbumGrid(
+                            items = albums.filter { if (tab == 1) it.kind == "live" else it.kind != "live" },
+                            state = if (tab == 0) grid else live,
+                            selected = if (split && !showPlayer) album.title else null,
+                            topPadding = contentTop,
+                            bottomPadding = contentBottom,
+                            open = openAlbum,
+                        )
+                        2 -> Songs(
+                            title = "我的收藏",
+                            tracks = all.filter { it.key in fav },
+                            play = play,
+                            empty = "点击歌曲旁的心形图标即可收藏",
+                            topPadding = contentTop,
+                            bottomPadding = contentBottom,
+                        )
+                        3 -> Songs(
+                            title = "本地音乐",
+                            tracks = files,
+                            play = play,
+                            add = { scan() },
+                            remove = { remove = it },
+                            empty = "可选：自动识别手机中已有的李志歌曲",
+                            topPadding = contentTop,
+                            bottomPadding = contentBottom,
+                        )
                     }
-                    Row(Modifier.padding(start = 10.dp, end = 8.dp, bottom = 6.dp)
-                        .horizontalScroll(rememberScrollState())) {
-                        listOf("专辑", "现场", "收藏", "本地").forEachIndexed { i, label ->
-                            Column(Modifier.clip(Shape).clickable {
-                                tab = i; detail = null
-                            }.padding(horizontal = 12.dp, vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(label, color = if (i == tab) Paper else Dusk, fontSize = 17.sp,
-                                    fontWeight = if (i == tab) FontWeight.Bold else FontWeight.Normal)
-                                Spacer(Modifier.height(6.dp))
-                                Box(Modifier.size(18.dp,3.dp).background(if (i == tab) Ember else Color.Transparent, CircleShape))
+                }
+
+                // Floating progressive-blurred top header with Liquid Glass action cluster
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .hazeBlur(input = HazeInput.Sources(browseHaze), style = TopBarBlurStyle)
+                        .padding(top = topInset + 8.dp, bottom = 14.dp, start = 16.dp, end = 14.dp),
+                ) {
+                    if (search) {
+                        SearchCapsule(query, { query = it }, closeSearch, browseHaze)
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(TgAccentMuted)
+                                    .border(0.8.dp, TgAccentSoft.copy(alpha = 0.35f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Album, null, Modifier.size(23.dp), tint = TgAccentSoft)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "李志",
+                                    color = TgTextPrimary,
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = when (tab) {
+                                        0 -> "录音室专辑 · 广场与零碎"
+                                        1 -> "演出现场录音"
+                                        2 -> "我的收藏"
+                                        else -> "手机本地曲库"
+                                    },
+                                    color = TgTextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.hazeGlassContainer(mergeDistance = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                GlassCircleButton(Icons.Rounded.Search, "搜索", browseHaze) {
+                                    search = true; detail = null
+                                }
+                                GlassCircleButton(Icons.Rounded.LibraryMusic, "我的音乐", browseHaze, click = openAdd)
+                                GlassCircleButton(Icons.Rounded.Settings, "设置与检查更新", browseHaze) {
+                                    settings = true
+                                }
                             }
                         }
                     }
                 }
-                if (search) {
-                    SearchField(query, { query = it }, closeSearch)
-                    val results = remember(all,query) {
-                        all.filter { it.title.contains(query.trim(),true) || it.album.contains(query.trim(), true)
-                            || it.artist.contains(query.trim(), true) }
+
+                // Floating bottom dock: MiniPlayer (on narrow browse) + Telegram Liquid Glass 4-tab pill
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = bottomInset + 10.dp)
+                        .imePadding(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (showMiniInBrowse) {
+                        MiniPlayer(
+                            t = current!!,
+                            hazeState = browseHaze,
+                            open = { player = true },
+                            queue = { queue = true },
+                        )
                     }
-                    Songs("搜索结果", results, play, empty = "没有匹配的曲目")
-                } else when (tab) {
-                    0,1 -> AlbumGrid(albums.filter { if (tab == 1) it.kind == "live" else it.kind != "live" },
-                        if (tab == 0) grid else live, if (split && !showPlayer) album.title else null, openAlbum)
-                    2 -> Songs("我的收藏", all.filter { it.key in fav }, play, empty = "点击歌曲旁的心形图标即可收藏")
-                    3 -> Songs("本地音乐", files, play, { scan() }, { remove = it }, "可选：自动识别手机中已有的李志歌曲")
+                    if (!search) {
+                        FloatingGlassNavBar(
+                            selected = tab,
+                            hazeState = browseHaze,
+                            onSelect = { tab = it; detail = null },
+                        )
+                    }
                 }
             }
         }
-        val right: @Composable () -> Unit = {
-            Column(Modifier.fillMaxSize().background(if (split) Color(0xff191917) else Night)) {
-                Box(Modifier.weight(1f)) {
-                    if (showPlayer) NowPlaying(current!!, { player = false }, { queue = true }, { settings = true })
-                    else if (split || detail != null) key(album.title) {
-                        AlbumDetail(album, split, trackScroll, { detail = null }, play, openAdd)
-                    } else browse()
+
+        val right: @Composable (Boolean, Boolean) -> Unit = { useTopInset, useBottomInset ->
+            val topInset = if (useTopInset) statusTop else 0.dp
+            val bottomInset = if (useBottomInset) navBottom else 0.dp
+            Box(Modifier.fillMaxSize().background(TgCanvas)) {
+                when {
+                    showPlayer -> NowPlaying(
+                        t = current!!,
+                        topInset = topInset,
+                        bottomInset = bottomInset,
+                        close = { player = false },
+                        queue = { queue = true },
+                        settings = { settings = true },
+                    )
+                    split || detail != null -> key(album.title) {
+                        Box(Modifier.fillMaxSize()) {
+                            AlbumDetail(
+                                a = album,
+                                split = split,
+                                state = trackScroll,
+                                hazeState = detailHaze,
+                                topInset = topInset,
+                                bottomPadding = bottomInset + if (current != null) 92.dp else 24.dp,
+                                back = { detail = null },
+                                play = play,
+                                add = openAdd,
+                            )
+                            if (current != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .padding(bottom = bottomInset + 10.dp),
+                                ) {
+                                    MiniPlayer(
+                                        t = current!!,
+                                        hazeState = detailHaze,
+                                        open = { player = true },
+                                        queue = { queue = true },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    else -> browse(useTopInset, useBottomInset)
                 }
-                if (!showPlayer && current != null) MiniPlayer(current!!, { player = true }, { queue = true })
             }
         }
+
         when {
             table -> {
-                val gap = with(density) { fold!!.bounds.height().toDp() } + 36.dp
-                Column {
-                    Box(Modifier.weight(1f)) { browse() }
-                    Spacer(Modifier.height(gap))
-                    Box(Modifier.weight(1f)) { right() }
+                val gap = with(density) { fold.bounds.height().toDp() } + 24.dp
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f)) { browse(true, false) }
+                    Spacer(Modifier.height(gap).fillMaxWidth().background(TgCanvas))
+                    Box(Modifier.weight(1f)) { right(false, true) }
                 }
             }
             wide -> {
-                val gap = if (vertical) with(density) { fold!!.bounds.width().toDp() } + 14.dp else 1.dp
-                val left = if (vertical) with(density) { fold!!.bounds.centerX().toDp() }
-                    .coerceIn(maxWidth*.38f,maxWidth*.62f) - gap/2 else maxWidth/2
-                Row {
-                    Box(Modifier.width(left)) { browse() }
-                    Spacer(Modifier.width(gap).fillMaxHeight().background(Panel))
-                    Box(Modifier.weight(1f)) { right() }
+                val gap = if (vertical) with(density) { fold.bounds.width().toDp() } + 12.dp else 1.dp
+                val left = if (vertical) with(density) { fold.bounds.centerX().toDp() }
+                    .coerceIn(maxWidth * .38f, maxWidth * .62f) - gap / 2 else maxWidth * .48f
+                Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.width(left)) { browse(true, true) }
+                    Spacer(Modifier.width(gap).fillMaxHeight().background(TgDivider))
+                    Box(Modifier.weight(1f)) { right(true, true) }
                 }
             }
-            else -> right()
+            else -> right(true, true)
         }
+
         if (progress != null) {
-            Text(progress, Modifier.align(Alignment.TopCenter).padding(8.dp)
-                .background(Panel, CircleShape).padding(12.dp), color = Ember)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = statusTop + 68.dp)
+                    .clip(CircleShape)
+                    .background(TgSurfaceHigh)
+                    .border(0.75.dp, TgBorder, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(14.dp), color = TgAccentSoft, strokeWidth = 2.dp)
+                Text(progress, color = TgTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
         }
     }
+
     if (queue) QueueDialog { queue = false }
     if (settings) SettingsDialog(updater) { settings = false }
     if (adding) {
         val requested = all.firstOrNull { it.key == link }
         fun cancel() { adding = false; link = null; permissionDenied = false; missingAlbum = null }
-        AlertDialog(onDismissRequest = ::cancel, title = { Text(requested?.title ?: "我的音乐") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(when {
-                        permissionDenied -> "未获得音乐访问权限。你可以只选择指定文件，也可以在系统设置中允许访问音乐和音频。"
-                        missingAlbum != null -> "手机音乐中没有找到《$missingAlbum》的录音。可以选择已授权的音乐文件夹。"
-                        requested != null -> "手机音乐中没有找到这首歌。可选择自己的音频文件播放。"
-                        else -> "全部曲目已支持直接在线播放。若手机中存有本地音频，也可授权扫描或手动导入，已匹配的曲目会优先使用本地文件播放。"
-                    })
+        TgModalDialog(
+            onDismiss = ::cancel,
+            title = requested?.title ?: "我的音乐",
+            content = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = when {
+                            permissionDenied -> "未获得音乐访问权限。你可以只选择指定文件，也可以在系统设置中允许访问音乐和音频。"
+                            missingAlbum != null -> "手机音乐中没有找到《$missingAlbum》的录音。可以选择已授权的音乐文件夹。"
+                            requested != null -> "手机音乐中没有找到这首歌。可选择自己的音频文件播放。"
+                            else -> "全部曲目已支持直接在线播放。若手机中存有本地音频，也可授权扫描或手动导入，已匹配的曲目会优先使用本地文件播放。"
+                        },
+                        color = TgTextSecondary,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
                     if (requested == null) {
-                        if (!permissionDenied) Button({ cancel(); scan() },Modifier.fillMaxWidth()) {
-                            Text(if (access) "刷新手机音乐" else "自动查找手机音乐")
+                        if (!permissionDenied) {
+                            Button(
+                                onClick = { cancel(); scan() },
+                                modifier = Modifier.fillMaxWidth().height(46.dp),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text(if (access) "刷新手机音乐" else "自动查找手机音乐", fontWeight = FontWeight.SemiBold)
+                            }
                         }
-                        FilledTonalButton({ cancel(); directory.launch(null) }, Modifier.fillMaxWidth()) {
+                        FilledTonalButton(
+                            onClick = { cancel(); directory.launch(null) },
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = TgSurfaceHigh,
+                                contentColor = TgTextPrimary,
+                            ),
+                        ) {
                             Text("选择文件夹")
                         }
                     }
-                    OutlinedButton({
-                        adding = false
-                        permissionDenied = false
-                        missingAlbum = null
-                        if (requested == null) multi.launch(arrayOf("audio/*")) else one.launch(arrayOf("audio/*"))
-                    }, Modifier.fillMaxWidth()) { Text(if (requested == null) "选择文件" else "选择文件并播放") }
+                    OutlinedButton(
+                        onClick = {
+                            adding = false
+                            permissionDenied = false
+                            missingAlbum = null
+                            if (requested == null) multi.launch(arrayOf("audio/*")) else one.launch(arrayOf("audio/*"))
+                        },
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, TgBorder),
+                    ) {
+                        Text(if (requested == null) "选择文件" else "选择文件并播放", color = TgAccentSoft)
+                    }
                 }
-            }, confirmButton = { TextButton(::cancel) { Text("关闭") } })
+            },
+            footer = {
+                TextButton(::cancel) { Text("关闭", color = TgTextSecondary) }
+            },
+        )
     }
+
     remove?.let { t ->
-        AlertDialog(onDismissRequest = { remove = null }, title = { Text("从本地曲库移除？") },
-            text = { Text("将移除《${t.title}》的关联，原文件会保留。") },
-            confirmButton = { TextButton({ lib.remove(t); remove = null }) { Text("移除") } },
-            dismissButton = { TextButton({ remove = null }) { Text("取消") } })
+        TgModalDialog(
+            onDismiss = { remove = null },
+            title = "从本地曲库移除？",
+            content = {
+                Text(
+                    "将移除《${t.title}》的本地关联，原文件会保留，后续将自动回退在线播放。",
+                    color = TgTextSecondary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+            },
+            footer = {
+                TextButton({ remove = null }) { Text("取消", color = TgTextSecondary) }
+                TextButton({ lib.remove(t); remove = null }) { Text("移除", color = TgFavorite) }
+            },
+        )
     }
 }
 
 @Composable
-private fun SearchField(query: String, edit: (String) -> Unit, close: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Tool(Icons.AutoMirrored.Rounded.ArrowBack,"返回",click = close)
-        BasicTextField(query,edit, Modifier.weight(1f).background(Panel, CircleShape)
-            .padding(horizontal = 18.dp, vertical = 13.dp), textStyle = TextStyle(Paper,16.sp),
-            singleLine = true, cursorBrush = SolidColor(Ember),
-            decorationBox = { inner -> if (query.isEmpty()) Muted("搜索歌曲或专辑"); inner() })
-        if (query.isNotEmpty()) Tool(Icons.Rounded.Close,"清空") { edit("") }
+private fun FloatingGlassNavBar(
+    selected: Int,
+    hazeState: HazeState,
+    onSelect: (Int) -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .widthIn(max = 420.dp)
+            .fillMaxWidth()
+            .height(62.dp)
+            .hazeGlass(input = HazeInput.Sources(hazeState), style = GlassNavCapsuleStyle),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            navTabs.forEachIndexed { i, item ->
+                val active = i == selected
+                val bg by animateColorAsState(if (active) TgAccentMuted else Color.Transparent, tween(180))
+                val fg by animateColorAsState(if (active) TgAccentSoft else Color(0xFFB1C0CF), tween(180))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(23.dp))
+                        .background(bg)
+                        .clickable { onSelect(i) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(item.icon, null, Modifier.size(20.dp), tint = fg)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = item.label,
+                        color = fg,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun AlbumGrid(items: List<Album>, state: LazyGridState, selected: String?, open: (Album) -> Unit) {
-    LazyVerticalGrid(GridCells.Adaptive(145.dp), state = state,
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(15.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+private fun SearchCapsule(
+    query: String,
+    edit: (String) -> Unit,
+    close: () -> Unit,
+    hazeState: HazeState,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        GlassCircleButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", hazeState, click = close)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(44.dp)
+                .hazeGlass(input = HazeInput.Sources(hazeState), style = GlassSearchCapsuleStyle),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 16.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = TgTextSecondary)
+                Spacer(Modifier.width(8.dp))
+                BasicTextField(
+                    value = query,
+                    onValueChange = edit,
+                    modifier = Modifier.weight(1f),
+                    textStyle = TextStyle(TgTextPrimary, 15.sp),
+                    singleLine = true,
+                    cursorBrush = SolidColor(TgAccentSoft),
+                    decorationBox = { inner ->
+                        if (query.isEmpty()) Muted("搜索歌曲或专辑")
+                        inner()
+                    },
+                )
+                if (query.isNotEmpty()) {
+                    Tool(Icons.Rounded.Close, "清空", TgTextSecondary, 18) { edit("") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumGrid(
+    items: List<Album>,
+    state: LazyGridState,
+    selected: String?,
+    topPadding: Dp,
+    bottomPadding: Dp,
+    open: (Album) -> Unit,
+) {
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(154.dp),
+        state = state,
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topPadding, bottom = bottomPadding),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         items(items, key = { it.title }) { a ->
-            Column(Modifier.clip(Shape).clickable { open(a) }) {
-                val border = if (selected == a.title) Modifier.border(2.dp, Ember, Shape) else Modifier
-                Cover(a.title,Modifier.fillMaxWidth().aspectRatio(1f).then(border).clip(Shape))
+            val isSelected = selected == a.title
+            Column(
+                modifier = Modifier
+                    .clip(CardShape)
+                    .background(if (isSelected) TgSurfaceHigh else TgSurface)
+                    .border(
+                        width = if (isSelected) 1.5.dp else 0.75.dp,
+                        color = if (isSelected) TgAccentSoft else TgBorder,
+                        shape = CardShape,
+                    )
+                    .clickable { open(a) }
+                    .padding(8.dp),
+            ) {
+                Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+                    Cover(
+                        title = a.title,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CoverShape)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.08f), CoverShape),
+                    )
+                    if (a.year.isNotBlank()) {
+                        Text(
+                            text = a.year,
+                            color = TgTextPrimary,
+                            fontSize = 11.sp,
+                            fontFamily = Mono,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(7.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xB30E1621))
+                                .border(0.5.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 Spacer(Modifier.height(9.dp))
-                Title(a.title, size = 16)
-                Muted(listOf(a.year, "${a.tracks.size} 首", if (a.localCount > 0) "本地 ${a.localCount}" else "")
-                    .filter { it.isNotBlank() }.joinToString("  ·  "))
+                Text(
+                    text = a.title,
+                    color = TgTextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 3.dp),
+                )
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Muted("${a.tracks.size} 首")
+                    if (a.localCount > 0) {
+                        Text(
+                            text = "本地 ${a.localCount}",
+                            color = TgAccentSoft,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
             }
         }
     }

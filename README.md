@@ -2,7 +2,7 @@
 
 [下载最新 APK](https://github.com/HurleyWong/lizhi-android/releases/latest) · [发布记录](https://github.com/HurleyWong/lizhi-android/releases) · [维护与签名](docs/RELEASING.md)
 
-一款面向手机和折叠屏的非官方 Android 播放器。当前版本为 **0.2.0**，支持 Android 9 及以上。应用内含 24 组专辑、现场与合集的 291 条曲目索引，参考 [turkyden/lizhi](https://github.com/turkyden/lizhi) 接入在线音源，开箱即可直接在线听歌，同时也支持识别和优先播放手机里的本地音乐。
+一款面向手机和折叠屏的非官方 Android 播放器。当前版本为 **0.3.0**，支持 Android 9 及以上。应用内含 24 组专辑、现场与合集的 291 条曲目索引，参考 [turkyden/lizhi](https://github.com/turkyden/lizhi) 接入在线音源，界面融合 [chrisbanes/haze](https://github.com/chrisbanes/haze) 液态玻璃（Liquid Glass）与 Telegram Android 夜色卡片风格，开箱即可直接在线听歌，同时也支持识别和优先播放手机里的本地音乐。
 
 <p>
   <img src="docs/outer.jpg" alt="外屏专辑浏览" height="380">
@@ -34,7 +34,7 @@
 
 ## 开发
 
-使用 Kotlin、Jetpack Compose、WindowManager、Media3 ExoPlayer 和 MediaSession。建议使用 JDK 21、Android SDK Platform 37 和项目自带的 Gradle Wrapper。将 `ANDROID_HOME` 指向本地 SDK 或在 Android Studio 中打开工程。
+使用 Kotlin、Jetpack Compose、Haze（Blur + Liquid Glass）、WindowManager、Media3 ExoPlayer 和 MediaSession。建议使用 JDK 21、Android SDK Platform 37 和项目自带的 Gradle Wrapper。将 `ANDROID_HOME` 指向本地 SDK 或在 Android Studio 中打开工程。
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug
