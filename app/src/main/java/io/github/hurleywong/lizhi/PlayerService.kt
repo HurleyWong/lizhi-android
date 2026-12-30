@@ -344,6 +344,7 @@ class PlayerService : Service() {
                 if (active) "暂停" else "播放", "toggle"))
             .addAction(action(android.R.drawable.ic_media_next, "下一首", "next")).build()
         startForeground(9, info)
+        VinylWidgetUpdater.updateAll(applicationContext)
     }
 
     private fun abandon() {
@@ -364,6 +365,7 @@ class PlayerService : Service() {
         unregisterReceiver(unplugged)
         stopForeground(STOP_FOREGROUND_REMOVE)
         getSystemService(NotificationManager::class.java).cancel(9)
+        VinylWidgetUpdater.updateAll(applicationContext)
         super.onDestroy()
     }
 }

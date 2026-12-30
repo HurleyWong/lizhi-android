@@ -1,0 +1,8 @@
+<resources>
+    <string name="widget_vinyl_small_name">谜底黑胶 · 迷你黑胶 (2×2)</string>
+    <string name="widget_vinyl_small_desc">方形迷你黑胶唱机，播放时自动旋转并支持一键播放/暂停</string>
+    <string name="widget_vinyl_medium_name">谜底黑胶 · 经典唱机 (4×2)</string>
+    <string name="widget_vinyl_medium_desc">经典宽幅黑胶唱机，支持桌面旋转唱片、切歌、播放暂停与红心收藏</string>
+    <string name="widget_vinyl_large_name">谜底黑胶 · 复古黑胶唱盘 (4×4)</string>
+    <string name="widget_vinyl_large_desc">沉浸式大号黑胶唱机，完整呈现 33⅓ RPM 唱盘、金属唱臂与快捷控制栏</string>
+</resources>

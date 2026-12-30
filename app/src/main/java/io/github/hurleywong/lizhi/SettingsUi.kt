@@ -27,6 +27,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private val CURRENT_RELEASE_NOTES = """
+## v0.6.0 更新内容
+
+- **设置页 Markdown 更新日志渲染**：支持多级标题、嵌套列表、**粗体**、*斜体*、`行内代码`、引用块与可点击链接。
+- **谜底黑胶风格黑胶唱机**：
+  - 真实惯性 `33⅓ RPM` 黑胶旋转动画与固定角度各向异性高光纹理。
+  - 金属 S 形唱臂弹簧落盘/抬臂动效，支持手指横向拖动唱针定位进度。
+  - 支持 **经典黑胶**、**胡桃复古**、**琥珀彩胶**、**深海蓝胶** 四种唱盘风格实时切换。
+- **谜底黑胶 3D 唱片架选专辑动效**：
+  - 立体 3D 透视唱片架滚动，焦点专辑黑胶自动滑出，点击选碟触发弹簧抽拉黑胶动画。
+- **桌面黑胶小组件（2×2 / 4×2 / 4×4）**：
+  - 支持桌面 `33⅓ RPM` 动态黑胶旋转、唱臂状态联动与上一首 / 播放暂停 / 下一首 / 红心收藏快捷控制。
+""".trimIndent()
+
 private fun formatCacheSize(bytes: Long): String = when {
     bytes <= 0L -> "暂无缓存"
     bytes < 1024L * 1024L -> "%.0f KB".format(bytes / 1024.0)
@@ -39,6 +53,7 @@ fun SettingsDialog(updater: Updater, pipSupported: Boolean = true, close: () -> 
     val lib = LocalLibrary.current
     val state by updater.state.collectAsState()
     val pipEnabled by lib.pipEnabled.collectAsState()
+    val vinylStyle by lib.vinylStyle.collectAsState()
     val scope = rememberCoroutineScope()
     var cacheBytes by remember { mutableLongStateOf(0L) }
     var clearing by remember { mutableStateOf(false) }
@@ -96,11 +111,22 @@ fun SettingsDialog(updater: Updater, pipSupported: Boolean = true, close: () -> 
                                 trackColor = Color.White.copy(alpha = 0.10f),
                             )
                         }
-                        Update.Latest -> Text("已是最新版本", color = TgAccentSoft, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                        is Update.Latest -> {
+                            Text(
+                                "已是最新版本  v${BuildConfig.VERSION_NAME}",
+                                color = TgAccentSoft,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            val displayNotes = s.notes.ifBlank { CURRENT_RELEASE_NOTES }
+                            ReleaseNotesCard(notes = displayNotes, onLinkClick = ::visit)
+                        }
                         is Update.Failure -> Text(s.message, color = TgFavorite, fontSize = 13.5.sp)
                         is Update.Available -> {
-                            Title("发现新版本  ${s.release.version}", size = 16)
-                            Text(s.release.notes, color = TgTextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
+                            Title("发现新版本  v${s.release.version}", size = 16)
+                            if (s.release.notes.isNotBlank()) {
+                                ReleaseNotesCard(notes = s.release.notes, onLinkClick = ::visit)
+                            }
                             Button(
                                 onClick = { updater.download(s.release) },
                                 modifier = Modifier.fillMaxWidth().height(44.dp),
@@ -200,6 +226,67 @@ fun SettingsDialog(updater: Updater, pipSupported: Boolean = true, close: () -> 
                     )
                 }
 
+                // MD Vinyl Turntable Theme & Home Screen Desktop Widgets card
+                SettingsSectionCard(
+                    icon = Icons.Rounded.Album,
+                    iconTint = Color(0xFFFFB24A),
+                    title = "黑胶唱盘与桌面小组件",
+                    subtitle = "自定义唱盘风格，或一键添加 2×2 / 4×2 / 4×4 桌面黑胶小组件",
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        VinylStyle.entries.forEach { style ->
+                            val selected = style == vinylStyle
+                            Text(
+                                text = style.label,
+                                color = if (selected) Color.White else TgTextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (selected) TgAccent else TgSurface)
+                                    .border(0.7.dp, if (selected) TgAccentSoft else TgBorder, CircleShape)
+                                    .clickable { lib.setVinylStyle(style) }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        VinylWidgetSize.entries.forEach { widgetSize ->
+                            OutlinedButton(
+                                onClick = {
+                                    val ok = VinylWidgetUpdater.requestPinWidget(context, widgetSize)
+                                    if (!ok) {
+                                        lib.message("请长按手机桌面空白处 → 小组件 → 选择「李志音乐」添加")
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).height(38.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(0.8.dp, TgBorder),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            ) {
+                                Text(
+                                    text = when (widgetSize) {
+                                        VinylWidgetSize.SMALL -> "+ 2×2"
+                                        VinylWidgetSize.MEDIUM -> "+ 4×2"
+                                        VinylWidgetSize.LARGE -> "+ 4×4"
+                                    },
+                                    color = TgAccentSoft,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Online audio cache grouped card
                 SettingsSectionCard(
                     icon = Icons.Rounded.Storage,
@@ -237,7 +324,7 @@ fun SettingsDialog(updater: Updater, pipSupported: Boolean = true, close: () -> 
                     icon = Icons.Rounded.Info,
                     iconTint = TgTextSecondary,
                     title = "关于本应用",
-                    subtitle = "Telegram × Haze 液态玻璃风格",
+                    subtitle = "谜底黑胶 × Telegram × Haze 液态玻璃",
                 ) {
                     Text(
                         "非官方播放器 · 曲目与在线音源参考 turkyden/lizhi。支持在线流式播放、自动缓存与本地音乐识别。",
@@ -258,6 +345,22 @@ fun SettingsDialog(updater: Updater, pipSupported: Boolean = true, close: () -> 
             TextButton(close) { Text("关闭", color = TgAccentSoft) }
         },
     )
+}
+
+@Composable
+private fun ReleaseNotesCard(notes: String, onLinkClick: (String) -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 220.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(TgCanvas.copy(alpha = 0.62f))
+            .border(0.6.dp, TgBorder, RoundedCornerShape(14.dp))
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        MarkdownNotes(markdown = notes, onLinkClick = onLinkClick)
+    }
 }
 
 @Composable

@@ -20,8 +20,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.*
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
@@ -65,6 +74,7 @@ class MainActivity : ComponentActivity() {
     private data class PipConfig(val autoEnter: Boolean = false, val playing: Boolean = false, val ratio: Float = 16f / 9f)
 
     private val inPipFlow = MutableStateFlow(false)
+    private val openPlayerRequests = MutableStateFlow(0)
     private var pipConfig = PipConfig()
     internal var onPipCommand: ((String) -> Unit)? = null
 
@@ -92,18 +102,30 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(pipReceiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(pipReceiver, filter)
         inPipFlow.value = isInPictureInPictureMode
+        if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) {
+            openPlayerRequests.value++
+        }
         val features = WindowInfoTracker.getOrCreate(this).windowLayoutInfo(this).map { info ->
             info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
         }
         setContent {
             val fold by features.collectAsState(null)
             val inPip by inPipFlow.collectAsState()
+            val openPlayerTick by openPlayerRequests.collectAsState()
             val app = application as LizhiApp
             MaterialTheme(colorScheme = TgDarkColorScheme) {
                 CompositionLocalProvider(LocalLibrary provides app.library) {
-                    Home(fold, inPip, app.updater)
+                    Home(fold, inPip, openPlayerTick, app.updater)
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) {
+            openPlayerRequests.value++
         }
     }
 
@@ -179,6 +201,7 @@ class MainActivity : ComponentActivity() {
         const val PIP_TOGGLE = "toggle"
         const val PIP_REWIND = "rewind"
         const val PIP_FORWARD = "forward"
+        const val EXTRA_OPEN_PLAYER = "open_player"
     }
 }
 
@@ -196,11 +219,12 @@ private val navTabs = listOf(
 private val albumFilters = listOf("全部", "录音室", "现场录音", "合集")
 
 @Composable
-private fun Home(fold: FoldingFeature?, inPip: Boolean, updater: Updater) {
+private fun Home(fold: FoldingFeature?, inPip: Boolean, openPlayerTick: Int, updater: Updater) {
     val lib = LocalLibrary.current
     val files by lib.files.collectAsState()
     val fav by lib.favorites.collectAsState()
     val pipEnabled by lib.pipEnabled.collectAsState()
+    val shelfMode by lib.albumShelfMode.collectAsState()
     val importing by lib.progress.collectAsState()
     val scanning by lib.scanning.collectAsState()
     val progress = importing ?: if (scanning) "正在查找手机音乐…" else null
@@ -242,6 +266,12 @@ private fun Home(fold: FoldingFeature?, inPip: Boolean, updater: Updater) {
     }
 
     val grid = rememberLazyGridState()
+    val shelfList = rememberLazyListState()
+    LaunchedEffect(openPlayerTick) {
+        if (openPlayerTick > 0 && lib.current.value != null) {
+            player = true
+        }
+    }
     val filteredAlbums = remember(albums, albumFilter) {
         when (albumFilter) {
             1 -> albums.filter { it.kind == "album" }
@@ -425,16 +455,40 @@ private fun Home(fold: FoldingFeature?, inPip: Boolean, updater: Updater) {
                             bottomPadding = contentBottom,
                         )
                     } else when (tab) {
-                        0 -> AlbumGrid(
-                            items = filteredAlbums,
-                            filter = albumFilter,
-                            onFilter = { albumFilter = it },
-                            state = grid,
-                            selected = if (split && !showPlayer && !showVideoDetail) album.title else null,
-                            topPadding = contentTop,
-                            bottomPadding = contentBottom,
-                            open = openAlbum,
-                        )
+                        0 -> if (shelfMode) {
+                            VinylAlbumShelf(
+                                items = filteredAlbums,
+                                filters = albumFilters,
+                                filter = albumFilter,
+                                onFilter = { albumFilter = it },
+                                onToggleShelf = { lib.setAlbumShelfMode(it) },
+                                listState = shelfList,
+                                selected = if (split && !showPlayer && !showVideoDetail) album.title else null,
+                                topPadding = contentTop,
+                                bottomPadding = contentBottom,
+                                open = openAlbum,
+                                playAlbum = { a ->
+                                    val ready = a.tracks.filter { it.playable }
+                                    if (ready.isNotEmpty()) {
+                                        play(ready.first(), ready)
+                                        player = true
+                                    }
+                                },
+                            )
+                        } else {
+                            VinylAlbumGrid(
+                                items = filteredAlbums,
+                                filters = albumFilters,
+                                filter = albumFilter,
+                                onFilter = { albumFilter = it },
+                                onToggleShelf = { lib.setAlbumShelfMode(it) },
+                                state = grid,
+                                selected = if (split && !showPlayer && !showVideoDetail) album.title else null,
+                                topPadding = contentTop,
+                                bottomPadding = contentBottom,
+                                open = openAlbum,
+                            )
+                        }
                         1 -> LiveVideoList(
                             selectedId = if (split && !showPlayer) selectedVideo.id else activeVideoId,
                             controller = videoController,
@@ -575,79 +629,104 @@ private fun Home(fold: FoldingFeature?, inPip: Boolean, updater: Updater) {
             val topInset = if (useTopInset) statusTop else 0.dp
             val bottomInset = if (useBottomInset) navBottom else 0.dp
             val showingVideoPane = !showPlayer && (showVideoDetail || (split && tab == 1 && detail == null))
+            val paneKey = when {
+                showPlayer -> "player"
+                showingVideoPane -> "video"
+                split || detail != null -> "album:${album.title}"
+                else -> "browse"
+            }
             Box(Modifier.fillMaxSize().background(TgCanvas)) {
-                when {
-                    showPlayer -> NowPlaying(
-                        t = current!!,
-                        topInset = topInset,
-                        bottomInset = bottomInset,
-                        close = { player = false },
-                        queue = { queue = true },
-                        settings = { settings = true },
-                    )
-                    showingVideoPane -> LiveVideoDetailScreen(
-                        video = selectedVideo,
-                        controller = videoController,
-                        split = split,
-                        attachSurface = !videoFullscreen && !inPip,
-                        pipSupported = pipSupported,
-                        hazeState = detailHaze,
-                        topInset = topInset,
-                        bottomPadding = bottomInset + 24.dp,
-                        onBack = { activeVideoId = null },
-                        onSelect = openVideo,
-                        onFullscreen = { videoFullscreen = true },
-                        onEnterPip = enterPipNow,
-                    )
-                    split || detail != null -> key(album.title) {
-                        val hasMini = playingVideo != null || current != null
-                        Box(Modifier.fillMaxSize()) {
-                            AlbumDetail(
-                                a = album,
-                                split = split,
-                                state = trackScroll,
-                                hazeState = detailHaze,
-                                topInset = topInset,
-                                bottomPadding = bottomInset + if (hasMini) 92.dp else 24.dp,
-                                back = { detail = null },
-                                play = play,
-                                add = openAdd,
-                            )
-                            if (playingVideo != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp)
-                                        .padding(bottom = bottomInset + 10.dp),
-                                ) {
-                                    MiniVideoPlayer(
-                                        video = playingVideo,
-                                        controller = videoController,
-                                        hazeState = detailHaze,
-                                        open = { returnToPlayingVideo(playingVideo) },
-                                        close = { videoController.stopAndClear() },
-                                    )
-                                }
-                            } else if (current != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp)
-                                        .padding(bottom = bottomInset + 10.dp),
-                                ) {
-                                    MiniPlayer(
-                                        t = current!!,
-                                        hazeState = detailHaze,
-                                        open = { player = true },
-                                        queue = { queue = true },
-                                    )
+                AnimatedContent(
+                    targetState = paneKey,
+                    transitionSpec = {
+                        when {
+                            targetState == "player" ->
+                                (slideInVertically(spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)) { it / 5 } +
+                                    scaleIn(initialScale = 0.94f) + fadeIn(tween(220))) togetherWith fadeOut(tween(160))
+                            initialState == "player" ->
+                                fadeIn(tween(200)) togetherWith
+                                    (slideOutVertically(tween(220)) { it / 6 } + fadeOut(tween(180)))
+                            targetState.startsWith("album:") ->
+                                (scaleIn(spring(dampingRatio = 0.78f, stiffness = 280f), initialScale = 0.94f) + fadeIn(tween(220))) togetherWith
+                                    fadeOut(tween(160))
+                            else -> fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+                        }
+                    },
+                    label = "pane_transition",
+                ) { stateKey ->
+                    when {
+                        stateKey == "player" && current != null -> NowPlaying(
+                            t = current!!,
+                            topInset = topInset,
+                            bottomInset = bottomInset,
+                            close = { player = false },
+                            queue = { queue = true },
+                            settings = { settings = true },
+                        )
+                        stateKey == "video" -> LiveVideoDetailScreen(
+                            video = selectedVideo,
+                            controller = videoController,
+                            split = split,
+                            attachSurface = !videoFullscreen && !inPip,
+                            pipSupported = pipSupported,
+                            hazeState = detailHaze,
+                            topInset = topInset,
+                            bottomPadding = bottomInset + 24.dp,
+                            onBack = { activeVideoId = null },
+                            onSelect = openVideo,
+                            onFullscreen = { videoFullscreen = true },
+                            onEnterPip = enterPipNow,
+                        )
+                        stateKey.startsWith("album:") -> key(album.title) {
+                            val hasMini = playingVideo != null || current != null
+                            Box(Modifier.fillMaxSize()) {
+                                AlbumDetail(
+                                    a = album,
+                                    split = split,
+                                    state = trackScroll,
+                                    hazeState = detailHaze,
+                                    topInset = topInset,
+                                    bottomPadding = bottomInset + if (hasMini) 92.dp else 24.dp,
+                                    back = { detail = null },
+                                    play = play,
+                                    add = openAdd,
+                                )
+                                if (playingVideo != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp)
+                                            .padding(bottom = bottomInset + 10.dp),
+                                    ) {
+                                        MiniVideoPlayer(
+                                            video = playingVideo,
+                                            controller = videoController,
+                                            hazeState = detailHaze,
+                                            open = { returnToPlayingVideo(playingVideo) },
+                                            close = { videoController.stopAndClear() },
+                                        )
+                                    }
+                                } else if (current != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp)
+                                            .padding(bottom = bottomInset + 10.dp),
+                                    ) {
+                                        MiniPlayer(
+                                            t = current!!,
+                                            hazeState = detailHaze,
+                                            open = { player = true },
+                                            queue = { queue = true },
+                                        )
+                                    }
                                 }
                             }
                         }
+                        else -> browse(useTopInset, useBottomInset)
                     }
-                    else -> browse(useTopInset, useBottomInset)
                 }
             }
         }
@@ -885,115 +964,3 @@ private fun SearchCapsule(
     }
 }
 
-@Composable
-private fun AlbumGrid(
-    items: List<Album>,
-    filter: Int,
-    onFilter: (Int) -> Unit,
-    state: LazyGridState,
-    selected: String?,
-    topPadding: Dp,
-    bottomPadding: Dp,
-    open: (Album) -> Unit,
-) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(154.dp),
-        state = state,
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topPadding, bottom = bottomPadding),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "album_filter_bar", span = { GridItemSpan(maxLineSpan) }) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(bottom = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                albumFilters.forEachIndexed { idx, label ->
-                    val active = idx == filter
-                    Text(
-                        text = label,
-                        color = if (active) Color.White else TgTextSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (active) TgAccent else TgSurface)
-                            .border(0.7.dp, if (active) TgAccentSoft else TgBorder, CircleShape)
-                            .clickable { onFilter(idx) }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                    )
-                }
-            }
-        }
-        items(items, key = { it.title }) { a ->
-            val isSelected = selected == a.title
-            Column(
-                modifier = Modifier
-                    .clip(CardShape)
-                    .background(if (isSelected) TgSurfaceHigh else TgSurface)
-                    .border(
-                        width = if (isSelected) 1.5.dp else 0.75.dp,
-                        color = if (isSelected) TgAccentSoft else TgBorder,
-                        shape = CardShape,
-                    )
-                    .clickable { open(a) }
-                    .padding(8.dp),
-            ) {
-                Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                    Cover(
-                        title = a.title,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CoverShape)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.08f), CoverShape),
-                    )
-                    if (a.year.isNotBlank()) {
-                        Text(
-                            text = a.year,
-                            color = TgTextPrimary,
-                            fontSize = 11.sp,
-                            fontFamily = Mono,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(7.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xB30E1621))
-                                .border(0.5.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(9.dp))
-                Text(
-                    text = a.title,
-                    color = TgTextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 3.dp),
-                )
-                Spacer(Modifier.height(2.dp))
-                Row(
-                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Muted("${a.tracks.size} 首")
-                    if (a.localCount > 0) {
-                        Text(
-                            text = "本地 ${a.localCount}",
-                            color = TgAccentSoft,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}

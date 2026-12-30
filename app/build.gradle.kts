@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.hurleywong.lizhi"
         minSdk = 28
         targetSdk = 37
-        versionCode = 105
-        versionName = "0.5.0"
+        versionCode = 106
+        versionName = "0.6.0"
         buildConfigField("String", "REPO", "\"HurleyWong/lizhi-android\"")
     }
     buildFeatures {

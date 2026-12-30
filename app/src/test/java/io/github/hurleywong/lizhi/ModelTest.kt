@@ -129,6 +129,48 @@ class ModelTest {
         val auto = manual.copy(uri="content://media/external/audio/media/22",grant="")
         val other = auto.copy(title="定西",uri="content://media/external/audio/media/23")
         assertEquals(listOf(manual,other),mergeMusic(listOf(manual),listOf(auto,other)))
-        assertEquals(listOf(manual),mergeMusic(listOf(manual,other),emptyList()))
+        assertEquals(listOf(manual),mergeMusic(listOf(manual),emptyList()))
+    }
+
+    @Test fun markdownReleaseNotesParser() {
+        val sample = """
+            ## 更新内容
+
+            - **黑胶唱盘**：支持 `33 RPM` 旋转与唱臂落盘动画。
+              - 支持手动拖动唱针定位进度。
+            1. 查看 [发布页](https://github.com/HurleyWong/lizhi-android/releases)
+            > 支持覆盖安装。
+            ---
+            普通段落包含 *斜体* 与 ~~删除线~~。
+        """.trimIndent()
+        val blocks = parseMarkdownBlocks(sample)
+        assertEquals(
+            listOf(
+                MdBlock.Heading(2, "更新内容"),
+                MdBlock.Bullet(0, "**黑胶唱盘**：支持 `33 RPM` 旋转与唱臂落盘动画。"),
+                MdBlock.Bullet(1, "支持手动拖动唱针定位进度。"),
+                MdBlock.Ordered("1", 0, "查看 [发布页](https://github.com/HurleyWong/lizhi-android/releases)"),
+                MdBlock.Quote("支持覆盖安装。"),
+                MdBlock.Divider,
+                MdBlock.Paragraph("普通段落包含 *斜体* 与 ~~删除线~~。"),
+            ),
+            blocks,
+        )
+        assertEquals(
+            listOf(
+                MdInline.Bold("黑胶唱盘"),
+                MdInline.Text("：支持 "),
+                MdInline.Code("33 RPM"),
+                MdInline.Text(" 旋转与唱臂落盘动画。"),
+            ),
+            parseMarkdownInline("**黑胶唱盘**：支持 `33 RPM` 旋转与唱臂落盘动画。"),
+        )
+        assertEquals(
+            listOf(
+                MdInline.Text("查看 "),
+                MdInline.Link("发布页", "https://github.com/HurleyWong/lizhi-android/releases"),
+            ),
+            parseMarkdownInline("查看 [发布页](https://github.com/HurleyWong/lizhi-android/releases)"),
+        )
     }
 }

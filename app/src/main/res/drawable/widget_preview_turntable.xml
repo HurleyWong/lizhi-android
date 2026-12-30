@@ -1,0 +1,32 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp" android:height="120dp" android:viewportWidth="120" android:viewportHeight="120">
+    <!-- Platter rim -->
+    <path android:fillColor="#0B0D12" android:strokeColor="#9AA9B8" android:strokeWidth="2.2"
+        android:pathData="M53,64 m-46,0 a46,46 0 1,0 92,0 a46,46 0 1,0 -92,0"/>
+    <!-- Concentric vinyl grooves -->
+    <path android:strokeColor="#28FFFFFF" android:strokeWidth="1" android:fillColor="#00000000"
+        android:pathData="M53,64 m-39,0 a39,39 0 1,0 78,0 a39,39 0 1,0 -78,0"/>
+    <path android:strokeColor="#20FFFFFF" android:strokeWidth="1" android:fillColor="#00000000"
+        android:pathData="M53,64 m-32,0 a32,32 0 1,0 64,0 a32,32 0 1,0 -64,0"/>
+    <path android:strokeColor="#24FFFFFF" android:strokeWidth="1" android:fillColor="#00000000"
+        android:pathData="M53,64 m-25,0 a25,25 0 1,0 50,0 a25,25 0 1,0 -50,0"/>
+    <!-- Center album label -->
+    <path android:fillColor="#D4A024" android:strokeColor="#DDFFFFFF" android:strokeWidth="1.6"
+        android:pathData="M53,64 m-17,0 a17,17 0 1,0 34,0 a17,17 0 1,0 -34,0"/>
+    <!-- Spindle pin -->
+    <path android:fillColor="#DDE5EE" android:strokeColor="#11151B" android:strokeWidth="1.4"
+        android:pathData="M53,64 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0"/>
+    <!-- Tonearm gimbal base -->
+    <path android:fillColor="#27313D" android:strokeColor="#B8C4D0" android:strokeWidth="1.6"
+        android:pathData="M101,22 m-9,0 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0"/>
+    <!-- Metallic S-tonearm -->
+    <path android:strokeColor="#DCE4EE" android:strokeWidth="3" android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M101,24 C103,48 97,66 86,80"/>
+    <!-- Headshell & red stylus -->
+    <path android:fillColor="#252D38" android:pathData="M82,76 L90,80 L84,91 L76,87 Z"/>
+    <path android:fillColor="#E9566B" android:pathData="M78,86 L83,88.5 L81.5,91.5 L76.5,89 Z"/>
+    <!-- Gimbal cap -->
+    <path android:fillColor="#DCE4EE" android:pathData="M101,22 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0"/>
+    <!-- Power LED -->
+    <path android:fillColor="#4CC3FF" android:pathData="M12,107 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0"/>
+</vector>

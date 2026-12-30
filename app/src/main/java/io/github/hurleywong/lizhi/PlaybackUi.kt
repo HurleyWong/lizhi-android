@@ -70,13 +70,17 @@ fun AlbumDetail(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Cover(
-                            title = a.title,
-                            modifier = Modifier
-                                .size(134.dp)
-                                .shadow(18.dp, RoundedCornerShape(20.dp), ambientColor = Color.Black, spotColor = Color.Black)
-                                .clip(RoundedCornerShape(20.dp))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp)),
+                        val lib = LocalLibrary.current
+                        val playing by lib.playing.collectAsState()
+                        val current by lib.current.collectAsState()
+                        val vinylStyle by lib.vinylStyle.collectAsState()
+                        val albumPlaying = playing && current?.album == a.title
+                        VinylSleevePeek(
+                            albumTitle = a.title,
+                            playing = albumPlaying,
+                            style = vinylStyle,
+                            sleeveSize = 114.dp,
+                            peekFraction = 0.42f,
                         )
                         Spacer(Modifier.width(16.dp))
                         Column(Modifier.weight(1f)) {
@@ -393,14 +397,16 @@ fun MiniPlayer(
                     .padding(start = 9.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Cover(
-                    title = t.album,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
+                val playing by lib.playing.collectAsState()
+                val vinylStyle by lib.vinylStyle.collectAsState()
+                VinylSleevePeek(
+                    albumTitle = t.album,
+                    playing = playing,
+                    style = vinylStyle,
+                    sleeveSize = 42.dp,
+                    peekFraction = 0.40f,
                 )
-                Spacer(Modifier.width(11.dp))
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Title(t.title, size = 15)
                     Muted("${t.album}  ·  ${if (t.isLocal) "本地" else "在线"}", color = Color(0xFFB7C7D8))
@@ -470,17 +476,17 @@ fun NowPlaying(
     val lib = LocalLibrary.current
     val mode by lib.mode.collectAsState()
     val playing by lib.playing.collectAsState()
+    val position by lib.position.collectAsState()
+    val duration by lib.duration.collectAsState()
+    val vinylStyle by lib.vinylStyle.collectAsState()
     val playerHaze = rememberHazeState()
-    val artScale by animateFloatAsState(
-        targetValue = if (playing) 1f else 0.92f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessLow),
-    )
+    val progressFraction = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
 
     BoxWithConstraints(Modifier.fillMaxSize().background(TgCanvas)) {
         BlurredArtworkBackdrop(t.album, Modifier.fillMaxSize().hazeSource(playerHaze))
 
         val availableH = maxHeight - topInset - bottomInset
-        val artSize = minOf(maxWidth - 52.dp, (availableH - 360.dp).coerceIn(136.dp, 420.dp))
+        val deckSize = minOf(maxWidth - 36.dp, (availableH - 340.dp).coerceIn(190.dp, 390.dp))
 
         Column(
             modifier = Modifier
@@ -490,7 +496,7 @@ fun NowPlaying(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Top glass header bar
+            // Top glass header bar with MD Vinyl style switcher
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -502,10 +508,15 @@ fun NowPlaying(
                 Box(
                     modifier = Modifier
                         .hazeGlass(input = HazeInput.Sources(playerHaze), style = GlassStatusPillStyle)
+                        .clip(CircleShape)
+                        .clickable {
+                            lib.cycleVinylStyle()
+                            lib.message("唱盘风格：${lib.vinylStyle.value.label}")
+                        }
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                 ) {
                     Text(
-                        text = "正在播放 · ${if (t.isLocal) "本地" else "在线"}",
+                        text = "${vinylStyle.label} · ${if (t.isLocal) "本地" else "在线"}",
                         color = TgTextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
@@ -514,21 +525,22 @@ fun NowPlaying(
                 GlassCircleButton(Icons.Rounded.Settings, "设置与检查更新", playerHaze, click = settings)
             }
 
-            // Hero artwork with spring scale & soft glass edge
-            Box(
+            // MD Vinyl (谜底黑胶) Interactive Spinning Turntable & Tonearm
+            MdVinylTurntable(
+                albumTitle = t.album,
+                trackKey = t.key,
+                playing = playing,
+                progressFraction = progressFraction,
+                durationMs = duration,
+                style = vinylStyle,
                 modifier = Modifier
-                    .padding(vertical = 14.dp)
-                    .size(artSize.coerceAtLeast(100.dp))
-                    .graphicsLayer {
-                        scaleX = artScale
-                        scaleY = artScale
-                    }
-                    .shadow(28.dp, RoundedCornerShape(24.dp), ambientColor = Color.Black, spotColor = Color.Black)
-                    .clip(RoundedCornerShape(24.dp))
-                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(24.dp)),
-            ) {
-                Cover(t.album, Modifier.fillMaxSize())
-            }
+                    .padding(vertical = 10.dp)
+                    .size(deckSize.coerceAtLeast(180.dp)),
+                onTogglePlay = { lib.command("toggle") },
+                onSeekFraction = { frac ->
+                    if (duration > 0L) lib.command("seek", (frac * duration).toLong())
+                },
+            )
 
             // Metadata + Seek + Liquid Glass Control Dock
             Column(

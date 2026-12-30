@@ -21,6 +21,35 @@
         </activity>
         <service android:name=".PlayerService" android:exported="false"
             android:foregroundServiceType="mediaPlayback"/>
+        <receiver android:name=".VinylSmallWidgetProvider" android:exported="true"
+            android:label="@string/widget_vinyl_small_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_vinyl_small_info"/>
+        </receiver>
+        <receiver android:name=".VinylMediumWidgetProvider" android:exported="true"
+            android:label="@string/widget_vinyl_medium_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_vinyl_medium_info"/>
+        </receiver>
+        <receiver android:name=".VinylLargeWidgetProvider" android:exported="true"
+            android:label="@string/widget_vinyl_large_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_vinyl_large_info"/>
+        </receiver>
+        <receiver android:name=".VinylWidgetActionReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="io.github.hurleywong.lizhi.WIDGET_TOGGLE"/>
+                <action android:name="io.github.hurleywong.lizhi.WIDGET_PREV"/>
+                <action android:name="io.github.hurleywong.lizhi.WIDGET_NEXT"/>
+                <action android:name="io.github.hurleywong.lizhi.WIDGET_FAV"/>
+            </intent-filter>
+        </receiver>
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"
             android:exported="false" android:grantUriPermissions="true">

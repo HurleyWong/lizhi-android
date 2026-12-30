@@ -26,6 +26,10 @@ class Library(private val app: Application) {
     private val catalogByUri = catalog.flatMap { it.tracks }.associateBy { it.uri }
     val favorites = MutableStateFlow(prefs.getStringSet("favorites", null)?.toSet().orEmpty())
     val pipEnabled = MutableStateFlow(prefs.getBoolean("pip_enabled", true))
+    val vinylStyle = MutableStateFlow(
+        VinylStyle.entries.firstOrNull { it.name == prefs.getString("vinyl_style", null) } ?: VinylStyle.CLASSIC
+    )
+    val albumShelfMode = MutableStateFlow(prefs.getBoolean("album_shelf_mode", true))
     val progress = MutableStateFlow<String?>(null)
     val durations = MutableStateFlow<Map<String, Long>>(emptyMap())
 
@@ -99,6 +103,7 @@ class Library(private val app: Application) {
     fun toggleFavorite(t: Track) {
         favorites.value = if (t.key in favorites.value) favorites.value - t.key else favorites.value + t.key
         prefs.edit { putStringSet("favorites", favorites.value) }
+        VinylWidgetUpdater.updateAll(app)
     }
 
     fun cycle() {
@@ -127,6 +132,22 @@ class Library(private val app: Application) {
     fun setPipEnabled(enabled: Boolean) {
         pipEnabled.value = enabled
         prefs.edit { putBoolean("pip_enabled", enabled) }
+    }
+
+    fun setVinylStyle(style: VinylStyle) {
+        vinylStyle.value = style
+        prefs.edit { putString("vinyl_style", style.name) }
+        VinylWidgetUpdater.updateAll(app)
+    }
+
+    fun cycleVinylStyle() {
+        val values = VinylStyle.entries
+        setVinylStyle(values[(vinylStyle.value.ordinal + 1) % values.size])
+    }
+
+    fun setAlbumShelfMode(shelf: Boolean) {
+        albumShelfMode.value = shelf
+        prefs.edit { putBoolean("album_shelf_mode", shelf) }
     }
 
     fun play(t: Track, list: List<Track>) {

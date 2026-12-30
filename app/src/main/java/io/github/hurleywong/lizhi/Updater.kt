@@ -18,7 +18,7 @@ data class Release(val version: String, val notes: String, val url: String, val 
 sealed interface Update {
     data object Idle : Update
     data object Checking : Update
-    data object Latest : Update
+    data class Latest(val version: String = BuildConfig.VERSION_NAME, val notes: String = "") : Update
     data class Available(val release: Release) : Update
     data class Progress(val percent: Int) : Update
     data class Ready(val version: String, val apk: File) : Update
@@ -91,7 +91,8 @@ class Updater(private val app: Application) {
         val tag = json.getString("tag_name")
         require(tag.startsWith("v"))
         val version = tag.removePrefix("v")
-        if (!versionIsNewer(version, BuildConfig.VERSION_NAME)) return@runTask Update.Latest
+        val notes = json.optString("body").take(4000)
+        if (!versionIsNewer(version, BuildConfig.VERSION_NAME)) return@runTask Update.Latest(version, notes)
         val name = "lizhi-android-$version.apk"
         val assets = json.getJSONArray("assets")
         val file = (0 until assets.length()).map { assets.getJSONObject(it) }
@@ -103,7 +104,7 @@ class Updater(private val app: Application) {
         require(digest.matches(Regex("sha256:[a-f0-9]{64}")))
         val bytes = file.getLong("size")
         require(bytes in 1..200_000_000L)
-        Update.Available(Release(version, json.optString("body").take(1200), url, bytes, digest))
+        Update.Available(Release(version, notes, url, bytes, digest))
     }
 
     // Shared networks may exhaust the anonymous API quota. The public latest
@@ -116,7 +117,7 @@ class Updater(private val app: Application) {
             require(location.startsWith(tagPrefix))
             location.removePrefix(tagPrefix)
         }
-        if (!versionIsNewer(version, BuildConfig.VERSION_NAME)) return Update.Latest
+        if (!versionIsNewer(version, BuildConfig.VERSION_NAME)) return Update.Latest(version)
         val filename = "lizhi-android-$version.apk"
         val url = "$releases/download/v$version/$filename"
         val sha = request("$url.sha256") { c ->
