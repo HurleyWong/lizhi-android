@@ -28,11 +28,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val CURRENT_RELEASE_NOTES = """
-## v0.7.1 更新内容
+## v0.8.0 更新内容
 
-- **修复黑胶唱臂拖动交互逻辑**：
-  - 将黑胶唱臂（唱针杆）拨放到黑胶唱片上代表 **开始播放**，移开/拿下来代表 **暂停播放**，不再错误调整音乐进度条。
-  - 拖动唱臂过程中展示清晰的「松手开始播放 / 松手暂停播放」状态提示，进度调整保持由下方独立进度条负责。
+- **Telegram Android 风格音视频进度条美化**：
+  - 参考开源仓库 `DrKLO/Telegram` 的 `SeekBarView` 与 `VideoPlayerSeekBar` 自绘组件，全新打造 `TelegramSeekBar` 与 `TelegramMiniProgressBar`。
+  - 采用纤细圆角胶囊轨道（`3dp` 音乐 / `3.5dp` 视频，拖动时平滑加粗至 `4.5dp`），完整呈现 **底轨 + 实时缓冲轨 + 渐变进度轨** 三层视觉层次。
+  - 复刻 Telegram 标志性圆形光晕滑块（默认 `6dp`、按住弹大至 `8.5dp` 并绽放 `16dp` 柔光触控光环），拖动时滑块上方浮现悬浮时间预览胶囊。
+  - 音乐播放页、底部迷你音视频条、现场视频内嵌及全屏播放器全部统一升级，支持点按直达与丝滑拖拽定位。
 """.trimIndent()
 
 private fun formatCacheSize(bytes: Long): String = when {

@@ -850,20 +850,12 @@ fun MiniVideoPlayer(
                 }
                 Tool(Icons.Rounded.Close, "关闭视频", TgTextSecondary, 20, close)
             }
-            if (controller.buffering && controller.duration == 0L) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(2.5.dp),
-                    color = TgAccentSoft,
-                    trackColor = Color.White.copy(alpha = 0.10f),
-                )
-            } else {
-                LinearProgressIndicator(
-                    progress = { (controller.position.toFloat() / controller.duration.coerceAtLeast(1L)).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(2.5.dp),
-                    color = TgAccentSoft,
-                    trackColor = Color.White.copy(alpha = 0.10f),
-                )
-            }
+            TelegramMiniProgressBar(
+                positionMs = controller.position,
+                bufferedMs = controller.buffered,
+                durationMs = controller.duration,
+                buffering = controller.buffering,
+            )
         }
     }
 }
@@ -972,10 +964,10 @@ private fun LiveVideoSurface(
 ) {
     val videoHaze = rememberHazeState()
     var showHud by remember { mutableStateOf(true) }
-    var dragPos by remember(video.id) { mutableStateOf<Float?>(null) }
+    var dragPosMs by remember(video.id) { mutableStateOf<Long?>(null) }
 
-    LaunchedEffect(showHud, controller.playing, dragPos) {
-        if (showHud && controller.playing && dragPos == null) {
+    LaunchedEffect(showHud, controller.playing, dragPosMs) {
+        if (showHud && controller.playing && dragPosMs == null) {
             delay(4000)
             showHud = false
         }
@@ -1183,37 +1175,32 @@ private fun LiveVideoSurface(
                     )
                 }
 
-                val maxDur = controller.duration.toFloat().coerceAtLeast(1f)
-                val sliderVal = dragPos ?: controller.position.toFloat().coerceIn(0f, maxDur)
+                val displayPosMs = dragPosMs ?: controller.position
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .hazeGlass(input = HazeInput.Sources(videoHaze), style = GlassVideoBarStyle)
-                        .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = formatDuration(sliderVal.toLong()),
+                        text = formatDuration(displayPosMs),
                         color = TgTextPrimary,
                         fontFamily = Mono,
                         fontSize = 11.5.sp,
                     )
-                    Slider(
-                        value = sliderVal,
-                        onValueChange = { dragPos = it },
-                        enabled = controller.duration > 0L,
-                        valueRange = 0f..maxDur,
-                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = TgAccentSoft,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-                        ),
-                        onValueChangeFinished = {
-                            dragPos?.let { controller.seekTo(it.toLong()) }
-                            dragPos = null
-                        },
+                    TelegramSeekBar(
+                        positionMs = controller.position,
+                        bufferedMs = controller.buffered,
+                        durationMs = controller.duration,
+                        buffering = controller.buffering,
+                        variant = TelegramSeekBarVariant.VIDEO,
+                        onSeek = { controller.seekTo(it) },
+                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                        showDragBubble = true,
+                        formatBubble = ::formatDuration,
+                        onDraggingValueChange = { dragPosMs = it },
                     )
                     Text(
                         text = when {

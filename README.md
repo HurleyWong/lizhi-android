@@ -2,7 +2,7 @@
 
 [下载最新 APK](https://github.com/HurleyWong/lizhi-android/releases/latest) · [发布记录](https://github.com/HurleyWong/lizhi-android/releases) · [维护与签名](docs/RELEASING.md)
 
-一款面向手机和折叠屏的非官方 Android 播放器。当前版本为 **0.7.1**，支持 Android 9 及以上。应用内含 24 组专辑、现场录音与合集的 291 条音频曲目索引，以及原仓库的 4 场完整 **Live 跨年/巡演现场视频**（HLS 流媒体），参考 [turkyden/lizhi](https://github.com/turkyden/lizhi) 接入在线音视频源，融合 **谜底黑胶（MD Vinyl）** 拟物黑胶唱机与 3D 唱片架动效、[chrisbanes/haze](https://github.com/chrisbanes/haze) 液态玻璃（Liquid Glass）与 Telegram Android 夜色卡片风格，并内置 2×2 / 4×2 / 4×4 三款高清流畅旋转的 Android 桌面黑胶小组件。
+一款面向手机和折叠屏的非官方 Android 播放器。当前版本为 **0.8.0**，支持 Android 9 及以上。应用内含 24 组专辑、现场录音与合集的 291 条音频曲目索引，以及原仓库的 4 场完整 **Live 跨年/巡演现场视频**（HLS 流媒体），参考 [turkyden/lizhi](https://github.com/turkyden/lizhi) 接入在线音视频源，融合 **谜底黑胶（MD Vinyl）** 拟物黑胶唱机与 3D 唱片架动效、[chrisbanes/haze](https://github.com/chrisbanes/haze) 液态玻璃（Liquid Glass）与 Telegram Android 夜色卡片及进度条组件风格，并内置 2×2 / 4×2 / 4×4 三款高清流畅旋转的 Android 桌面黑胶小组件。
 
 <p>
   <img src="docs/outer.jpg" alt="外屏专辑浏览" height="380">

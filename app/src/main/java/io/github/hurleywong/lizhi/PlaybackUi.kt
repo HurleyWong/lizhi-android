@@ -370,6 +370,7 @@ fun MiniPlayer(
 ) {
     val lib = LocalLibrary.current
     val position by lib.position.collectAsState()
+    val buffered by lib.buffered.collectAsState()
     val duration by lib.duration.collectAsState()
     val buffering by lib.buffering.collectAsState()
     val tone = tintFor(t.album)
@@ -415,20 +416,12 @@ fun MiniPlayer(
                 Tool(Icons.Rounded.SkipNext, "下一首", TgTextPrimary, 24) { lib.command("next") }
                 Tool(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列", TgTextSecondary, 21, queue)
             }
-            if (buffering && duration == 0L) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(2.5.dp),
-                    color = TgAccentSoft,
-                    trackColor = Color.White.copy(alpha = 0.10f),
-                )
-            } else {
-                LinearProgressIndicator(
-                    progress = { (position.toFloat() / duration.coerceAtLeast(1L)).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(2.5.dp),
-                    color = TgAccentSoft,
-                    trackColor = Color.White.copy(alpha = 0.10f),
-                )
-            }
+            TelegramMiniProgressBar(
+                positionMs = position,
+                bufferedMs = buffered,
+                durationMs = duration,
+                buffering = buffering,
+            )
         }
     }
 }
@@ -616,32 +609,27 @@ fun NowPlaying(
 private fun SeekBar(t: Track) {
     val lib = LocalLibrary.current
     val position by lib.position.collectAsState()
+    val buffered by lib.buffered.collectAsState()
     val duration by lib.duration.collectAsState()
     val buffering by lib.buffering.collectAsState()
-    var drag by remember(t) { mutableStateOf<Float?>(null) }
-    val maxVal = duration.toFloat().coerceAtLeast(1f)
-    val value = drag ?: position.toFloat().coerceIn(0f, maxVal)
+    var dragMs by remember(t) { mutableStateOf<Long?>(null) }
+    val displayPos = dragMs ?: position
 
-    Slider(
-        value = value,
-        onValueChange = { drag = it },
-        enabled = duration > 0L,
-        valueRange = 0f..maxVal,
-        colors = SliderDefaults.colors(
-            thumbColor = Color.White,
-            activeTrackColor = TgAccentSoft,
-            inactiveTrackColor = Color.White.copy(alpha = 0.16f),
-            disabledThumbColor = TgTextTertiary,
-            disabledActiveTrackColor = TgAccentMuted,
-            disabledInactiveTrackColor = Color.White.copy(alpha = 0.10f),
-        ),
-        onValueChangeFinished = {
-            drag?.let { lib.command("seek", it.toLong()) }
-            drag = null
-        },
+    TelegramSeekBar(
+        positionMs = position,
+        bufferedMs = buffered,
+        durationMs = duration,
+        buffering = buffering,
+        variant = TelegramSeekBarVariant.AUDIO,
+        onSeek = { lib.command("seek", it) },
+        formatBubble = ::formatTime,
+        onDraggingValueChange = { dragMs = it },
     )
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(formatTime(value.toLong()), color = TgTextSecondary, fontFamily = Mono, fontSize = 12.sp)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(formatTime(displayPos), color = TgTextSecondary, fontFamily = Mono, fontSize = 12.sp)
         Text(
             text = if (duration > 0L) formatTime(duration) else if (buffering) "缓冲中…" else "--:--",
             color = TgTextSecondary,
