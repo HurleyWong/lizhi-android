@@ -33,7 +33,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -224,7 +223,6 @@ private fun Home(fold: FoldingFeature?, inPip: Boolean, openPlayerTick: Int, upd
     val files by lib.files.collectAsState()
     val fav by lib.favorites.collectAsState()
     val pipEnabled by lib.pipEnabled.collectAsState()
-    val shelfMode by lib.albumShelfMode.collectAsState()
     val importing by lib.progress.collectAsState()
     val scanning by lib.scanning.collectAsState()
     val progress = importing ?: if (scanning) "正在查找手机音乐…" else null
@@ -265,7 +263,6 @@ private fun Home(fold: FoldingFeature?, inPip: Boolean, openPlayerTick: Int, upd
         if (it != null) lib.addFiles(listOf(it), true)
     }
 
-    val grid = rememberLazyGridState()
     val shelfList = rememberLazyListState()
     LaunchedEffect(openPlayerTick) {
         if (openPlayerTick > 0 && lib.current.value != null) {
@@ -284,7 +281,10 @@ private fun Home(fold: FoldingFeature?, inPip: Boolean, openPlayerTick: Int, upd
     val selectedVideo = liveVideos.firstOrNull { it.id == activeVideoId } ?: videoController.current ?: liveVideos[2]
     val showVideoDetail = activeVideoId != null
     val showPlayer = player && current != null
-    val trackScroll = key(album.title) { rememberLazyListState() }
+    val trackScroll = rememberLazyListState()
+    LaunchedEffect(album.title) {
+        trackScroll.scrollToItem(0)
+    }
     val context = LocalContext.current
     val mainActivity = remember(context) { context.findActivity() as? MainActivity }
     val pipSupported = mainActivity?.supportsPip == true
@@ -455,40 +455,25 @@ private fun Home(fold: FoldingFeature?, inPip: Boolean, openPlayerTick: Int, upd
                             bottomPadding = contentBottom,
                         )
                     } else when (tab) {
-                        0 -> if (shelfMode) {
-                            VinylAlbumShelf(
-                                items = filteredAlbums,
-                                filters = albumFilters,
-                                filter = albumFilter,
-                                onFilter = { albumFilter = it },
-                                onToggleShelf = { lib.setAlbumShelfMode(it) },
-                                listState = shelfList,
-                                selected = if (split && !showPlayer && !showVideoDetail) album.title else null,
-                                topPadding = contentTop,
-                                bottomPadding = contentBottom,
-                                open = openAlbum,
-                                playAlbum = { a ->
-                                    val ready = a.tracks.filter { it.playable }
-                                    if (ready.isNotEmpty()) {
-                                        play(ready.first(), ready)
-                                        player = true
-                                    }
-                                },
-                            )
-                        } else {
-                            VinylAlbumGrid(
-                                items = filteredAlbums,
-                                filters = albumFilters,
-                                filter = albumFilter,
-                                onFilter = { albumFilter = it },
-                                onToggleShelf = { lib.setAlbumShelfMode(it) },
-                                state = grid,
-                                selected = if (split && !showPlayer && !showVideoDetail) album.title else null,
-                                topPadding = contentTop,
-                                bottomPadding = contentBottom,
-                                open = openAlbum,
-                            )
-                        }
+                        0 -> VinylAlbumShelf(
+                            items = filteredAlbums,
+                            filters = albumFilters,
+                            filter = albumFilter,
+                            onFilter = { albumFilter = it },
+                            listState = shelfList,
+                            selected = if (split && !showPlayer && !showVideoDetail) album.title else null,
+                            split = split,
+                            topPadding = contentTop,
+                            bottomPadding = contentBottom,
+                            open = openAlbum,
+                            playAlbum = { a ->
+                                val ready = a.tracks.filter { it.playable }
+                                if (ready.isNotEmpty()) {
+                                    play(ready.first(), ready)
+                                    player = true
+                                }
+                            },
+                        )
                         1 -> LiveVideoList(
                             selectedId = if (split && !showPlayer) selectedVideo.id else activeVideoId,
                             controller = videoController,
@@ -632,7 +617,7 @@ private fun Home(fold: FoldingFeature?, inPip: Boolean, openPlayerTick: Int, upd
             val paneKey = when {
                 showPlayer -> "player"
                 showingVideoPane -> "video"
-                split || detail != null -> "album:${album.title}"
+                split || detail != null -> "album"
                 else -> "browse"
             }
             Box(Modifier.fillMaxSize().background(TgCanvas)) {
@@ -646,9 +631,9 @@ private fun Home(fold: FoldingFeature?, inPip: Boolean, openPlayerTick: Int, upd
                             initialState == "player" ->
                                 fadeIn(tween(200)) togetherWith
                                     (slideOutVertically(tween(220)) { it / 6 } + fadeOut(tween(180)))
-                            targetState.startsWith("album:") ->
-                                (scaleIn(spring(dampingRatio = 0.78f, stiffness = 280f), initialScale = 0.94f) + fadeIn(tween(220))) togetherWith
-                                    fadeOut(tween(160))
+                            targetState == "album" ->
+                                (scaleIn(spring(dampingRatio = 0.78f, stiffness = 280f), initialScale = 0.95f) + fadeIn(tween(200))) togetherWith
+                                    fadeOut(tween(150))
                             else -> fadeIn(tween(180)) togetherWith fadeOut(tween(150))
                         }
                     },
@@ -677,7 +662,7 @@ private fun Home(fold: FoldingFeature?, inPip: Boolean, openPlayerTick: Int, upd
                             onFullscreen = { videoFullscreen = true },
                             onEnterPip = enterPipNow,
                         )
-                        stateKey.startsWith("album:") -> key(album.title) {
+                        stateKey == "album" -> {
                             val hasMini = playingVideo != null || current != null
                             Box(Modifier.fillMaxSize()) {
                                 AlbumDetail(

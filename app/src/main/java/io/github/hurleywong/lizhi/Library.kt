@@ -29,7 +29,6 @@ class Library(private val app: Application) {
     val vinylStyle = MutableStateFlow(
         VinylStyle.entries.firstOrNull { it.name == prefs.getString("vinyl_style", null) } ?: VinylStyle.CLASSIC
     )
-    val albumShelfMode = MutableStateFlow(prefs.getBoolean("album_shelf_mode", true))
     val progress = MutableStateFlow<String?>(null)
     val durations = MutableStateFlow<Map<String, Long>>(emptyMap())
 
@@ -143,11 +142,6 @@ class Library(private val app: Application) {
     fun cycleVinylStyle() {
         val values = VinylStyle.entries
         setVinylStyle(values[(vinylStyle.value.ordinal + 1) % values.size])
-    }
-
-    fun setAlbumShelfMode(shelf: Boolean) {
-        albumShelfMode.value = shelf
-        prefs.edit { putBoolean("album_shelf_mode", shelf) }
     }
 
     fun play(t: Track, list: List<Track>) {

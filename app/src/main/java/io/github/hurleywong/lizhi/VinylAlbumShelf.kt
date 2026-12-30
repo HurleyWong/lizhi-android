@@ -8,7 +8,6 @@ import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,65 +36,34 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * Shared filter chip row + view-mode switch ("黑胶架" MD Vinyl 3D crate vs "网格" compact grid).
+ * Category filter chip row for the MD Vinyl 3D record crate.
  */
 @Composable
 fun AlbumFilterBar(
     filters: List<String>,
     filter: Int,
     onFilter: (Int) -> Unit,
-    shelfMode: Boolean,
-    onToggleShelf: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            filters.forEachIndexed { idx, label ->
-                val active = idx == filter
-                Text(
-                    text = label,
-                    color = if (active) Color.White else TgTextSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (active) TgAccent else TgSurface)
-                        .border(0.7.dp, if (active) TgAccentSoft else TgBorder, CircleShape)
-                        .clickable { onFilter(idx) }
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                )
-            }
-        }
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(TgSurface)
-                .border(0.7.dp, TgBorder, CircleShape)
-                .clickable { onToggleShelf(!shelfMode) }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                imageVector = if (shelfMode) Icons.Rounded.GridView else Icons.Rounded.Album,
-                contentDescription = if (shelfMode) "切换网格视图" else "切换黑胶唱片架",
-                modifier = Modifier.size(15.dp),
-                tint = TgAccentSoft,
-            )
+        filters.forEachIndexed { idx, label ->
+            val active = idx == filter
             Text(
-                text = if (shelfMode) "网格" else "唱片架",
-                color = TgAccentSoft,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
+                text = label,
+                color = if (active) Color.White else TgTextSecondary,
+                fontSize = 13.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (active) TgAccent else TgSurface)
+                    .border(0.7.dp, if (active) TgAccentSoft else TgBorder, CircleShape)
+                    .clickable { onFilter(idx) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
             )
         }
     }
@@ -114,9 +82,9 @@ fun VinylAlbumShelf(
     filters: List<String>,
     filter: Int,
     onFilter: (Int) -> Unit,
-    onToggleShelf: (Boolean) -> Unit,
     listState: LazyListState,
     selected: String?,
+    split: Boolean = false,
     topPadding: Dp,
     bottomPadding: Dp,
     open: (Album) -> Unit,
@@ -157,8 +125,6 @@ fun VinylAlbumShelf(
                 filters = filters,
                 filter = filter,
                 onFilter = onFilter,
-                shelfMode = true,
-                onToggleShelf = onToggleShelf,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
         }
@@ -192,11 +158,19 @@ fun VinylAlbumShelf(
                 onSelect = {
                     if (pickingTitle != null) return@VinylCrateRecordCard
                     pickingTitle = album.title
-                    scope.launch {
-                        delay(220)
+                    if (split) {
                         open(album)
-                        delay(120)
-                        pickingTitle = null
+                        scope.launch {
+                            delay(240)
+                            pickingTitle = null
+                        }
+                    } else {
+                        scope.launch {
+                            delay(220)
+                            open(album)
+                            delay(120)
+                            pickingTitle = null
+                        }
                     }
                 },
                 onQuickPlay = {
@@ -471,141 +445,3 @@ private fun VinylCrateRecordCard(
     }
 }
 
-/**
- * Compact 2-column grid view with subtle MD Vinyl sleeve peek & pull-out animation on tap.
- */
-@Composable
-fun VinylAlbumGrid(
-    items: List<Album>,
-    filters: List<String>,
-    filter: Int,
-    onFilter: (Int) -> Unit,
-    onToggleShelf: (Boolean) -> Unit,
-    state: LazyGridState,
-    selected: String?,
-    topPadding: Dp,
-    bottomPadding: Dp,
-    open: (Album) -> Unit,
-) {
-    val lib = LocalLibrary.current
-    val vinylStyle by lib.vinylStyle.collectAsState()
-    val scope = rememberCoroutineScope()
-    var pickingTitle by remember { mutableStateOf<String?>(null) }
-
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(154.dp),
-        state = state,
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topPadding, bottom = bottomPadding),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "album_filter_bar", span = { GridItemSpan(maxLineSpan) }) {
-            AlbumFilterBar(
-                filters = filters,
-                filter = filter,
-                onFilter = onFilter,
-                shelfMode = false,
-                onToggleShelf = onToggleShelf,
-                modifier = Modifier.padding(bottom = 2.dp),
-            )
-        }
-        items(items, key = { it.title }) { a ->
-            val isSelected = selected == a.title
-            val isPicking = pickingTitle == a.title
-            val peekOffset by animateFloatAsState(
-                targetValue = if (isPicking) 1f else 0f,
-                animationSpec = spring(dampingRatio = 0.62f, stiffness = 260f),
-                label = "grid_vinyl_peek",
-            )
-            Column(
-                modifier = Modifier
-                    .graphicsLayer {
-                        val s = 1f + peekOffset * 0.03f
-                        scaleX = s
-                        scaleY = s
-                    }
-                    .clip(CardShape)
-                    .background(if (isSelected || isPicking) TgSurfaceHigh else TgSurface)
-                    .border(
-                        width = if (isSelected || isPicking) 1.5.dp else 0.75.dp,
-                        color = if (isSelected || isPicking) TgAccentSoft else TgBorder,
-                        shape = CardShape,
-                    )
-                    .clickable {
-                        if (pickingTitle != null) return@clickable
-                        pickingTitle = a.title
-                        scope.launch {
-                            delay(170)
-                            open(a)
-                            delay(100)
-                            pickingTitle = null
-                        }
-                    }
-                    .padding(8.dp),
-            ) {
-                Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                    // Subtle peeking vinyl edge at top of sleeve that slides out on tap
-                    VinylRecordDisc(
-                        albumTitle = a.title,
-                        rotationDegrees = peekOffset * 36f,
-                        style = vinylStyle,
-                        modifier = Modifier
-                            .fillMaxSize(0.84f)
-                            .align(Alignment.Center)
-                            .offset(y = (-8f - peekOffset * 18f).dp),
-                    )
-                    Cover(
-                        title = a.title,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = 8.dp)
-                            .clip(CoverShape)
-                            .border(0.5.dp, Color.White.copy(alpha = 0.12f), CoverShape),
-                    )
-                    if (a.year.isNotBlank()) {
-                        Text(
-                            text = a.year,
-                            color = TgTextPrimary,
-                            fontSize = 11.sp,
-                            fontFamily = Mono,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 15.dp, end = 7.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xB30E1621))
-                                .border(0.5.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(9.dp))
-                Text(
-                    text = a.title,
-                    color = TgTextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 3.dp),
-                )
-                Spacer(Modifier.height(2.dp))
-                Row(
-                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Muted("${a.tracks.size} 首")
-                    if (a.localCount > 0) {
-                        Text(
-                            text = "本地 ${a.localCount}",
-                            color = TgAccentSoft,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}

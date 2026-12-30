@@ -53,20 +53,12 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:autoStart="true"
-            android:flipInterval="150"
+            android:flipInterval="8000"
+            android:inAnimation="@anim/widget_vinyl_spin"
+            android:outAnimation="@anim/widget_vinyl_out"
             android:visibility="gone">
-            <ImageView android:id="@+id/vinyl_f0" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
-            <ImageView android:id="@+id/vinyl_f1" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
-            <ImageView android:id="@+id/vinyl_f2" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
-            <ImageView android:id="@+id/vinyl_f3" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
-            <ImageView android:id="@+id/vinyl_f4" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
-            <ImageView android:id="@+id/vinyl_f5" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
-            <ImageView android:id="@+id/vinyl_f6" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
-            <ImageView android:id="@+id/vinyl_f7" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
-            <ImageView android:id="@+id/vinyl_f8" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
-            <ImageView android:id="@+id/vinyl_f9" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
-            <ImageView android:id="@+id/vinyl_f10" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
-            <ImageView android:id="@+id/vinyl_f11" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
+            <ImageView android:id="@+id/vinyl_spin_a" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
+            <ImageView android:id="@+id/vinyl_spin_b" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="@null"/>
         </ViewFlipper>
 
         <ImageView

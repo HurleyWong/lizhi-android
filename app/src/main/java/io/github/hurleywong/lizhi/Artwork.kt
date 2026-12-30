@@ -25,15 +25,31 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.get
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.blur.hazeBlur
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Assets are keyed by their original PNG digest. Shared artwork is decoded once. */
 object Artwork {
-    private val cache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
+    private val tintCache = ConcurrentHashMap<String, Color>()
     private var catalog: Map<String, String>? = null
+
+    fun peek(album: String): Bitmap? {
+        val key = catalog?.get(album) ?: when (album) {
+            "洗心革面" -> "live/xxgm.jpg"
+            else -> return null
+        }
+        return cache.get(key)
+    }
+
+    fun peekTint(album: String): Color? = tintCache[album]
+
+    fun rememberTint(album: String, color: Color) {
+        tintCache[album] = color
+    }
 
     @Synchronized
     fun bitmap(context: Context, album: String): Bitmap? {
@@ -62,11 +78,15 @@ object Artwork {
 @Composable
 fun Cover(title: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
-    val cover by produceState<Bitmap?>(null, title) {
-        value = null
-        value = withContext(Dispatchers.IO) { Artwork.bitmap(context, title) }
+    val cached = Artwork.peek(title)
+    val loaded by produceState<Pair<String, Bitmap?>?>(
+        initialValue = cached?.let { title to it },
+        title,
+    ) {
+        val hit = Artwork.peek(title)
+        value = title to (hit ?: withContext(Dispatchers.IO) { Artwork.bitmap(context, title) })
     }
-    val bitmap = cover
+    val bitmap = cached ?: loaded?.takeIf { it.first == title }?.second
     if (bitmap != null) {
         Image(
             bitmap = bitmap.asImageBitmap(),
@@ -84,12 +104,17 @@ fun Cover(title: String, modifier: Modifier = Modifier) {
 @Composable
 fun BlurredArtworkBackdrop(title: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
-    val cover by produceState<Bitmap?>(null, title) {
-        value = withContext(Dispatchers.IO) { Artwork.bitmap(context, title) }
+    val cached = Artwork.peek(title)
+    val loaded by produceState<Pair<String, Bitmap?>?>(
+        initialValue = cached?.let { title to it },
+        title,
+    ) {
+        val hit = Artwork.peek(title)
+        value = title to (hit ?: withContext(Dispatchers.IO) { Artwork.bitmap(context, title) })
     }
     val tone = tintFor(title)
     Box(modifier.background(TgCanvas)) {
-        val bitmap = cover
+        val bitmap = cached ?: loaded?.takeIf { it.first == title }?.second
         if (bitmap != null) {
             Image(
                 bitmap = bitmap.asImageBitmap(),
@@ -117,8 +142,17 @@ fun BlurredArtworkBackdrop(title: String, modifier: Modifier = Modifier) {
 @Composable
 fun tintFor(title: String): Color {
     val context = LocalContext.current.applicationContext
-    val tone by produceState(TgSurface, title) {
-        value = withContext(Dispatchers.IO) {
+    val cached = Artwork.peekTint(title)
+    val loaded by produceState<Pair<String, Color>?>(
+        initialValue = cached?.let { title to it },
+        title,
+    ) {
+        val hit = Artwork.peekTint(title)
+        if (hit != null) {
+            value = title to hit
+            return@produceState
+        }
+        val computed = withContext(Dispatchers.IO) {
             val image = Artwork.bitmap(context, title) ?: return@withContext TgSurface
             var r = 0
             var g = 0
@@ -129,8 +163,9 @@ fun tintFor(title: String): Color {
                 g += android.graphics.Color.green(pixel)
                 b += android.graphics.Color.blue(pixel)
             }
-            Color(r / 100, g / 100, b / 100)
+            Color(r / 100, g / 100, b / 100).also { Artwork.rememberTint(title, it) }
         }
+        value = title to computed
     }
-    return tone
+    return cached ?: loaded?.takeIf { it.first == title }?.second ?: TgSurface
 }

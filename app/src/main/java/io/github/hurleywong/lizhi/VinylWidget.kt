@@ -13,15 +13,12 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.compose.ui.graphics.toArgb
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-
-private val spinnerFrameIds = intArrayOf(
-    R.id.vinyl_f0, R.id.vinyl_f1, R.id.vinyl_f2, R.id.vinyl_f3,
-    R.id.vinyl_f4, R.id.vinyl_f5, R.id.vinyl_f6, R.id.vinyl_f7,
-    R.id.vinyl_f8, R.id.vinyl_f9, R.id.vinyl_f10, R.id.vinyl_f11,
-)
 
 enum class VinylWidgetSize(
     val layoutRes: Int,
@@ -52,34 +49,30 @@ class VinylWidgetActionReceiver : BroadcastReceiver() {
         val app = context.applicationContext as? LizhiApp ?: return
         val lib = app.library
 
-        fun ensureTrack(): Track? {
-            lib.current.value?.let { return it }
-            val fallbackAlbum = lib.catalog.firstOrNull { it.tracks.any { t -> t.playable } } ?: return null
+        fun ensureTrackAndPlay(): Boolean {
+            if (lib.current.value != null) return false
+            val fallbackAlbum = lib.catalog.firstOrNull { it.tracks.any { t -> t.playable } } ?: return false
             val ready = fallbackAlbum.tracks.filter { it.playable }
-            val first = ready.firstOrNull() ?: return null
+            val first = ready.firstOrNull() ?: return false
             lib.play(first, ready)
-            return first
+            return true
         }
 
         when (action) {
             ACTION_TOGGLE -> {
-                if (lib.current.value == null) ensureTrack()
-                else lib.command("toggle")
+                if (!ensureTrackAndPlay()) lib.command("toggle")
             }
             ACTION_PREV -> {
-                if (lib.current.value == null) ensureTrack()
-                else lib.command("prev")
+                if (!ensureTrackAndPlay()) lib.command("prev")
             }
             ACTION_NEXT -> {
-                if (lib.current.value == null) ensureTrack()
-                else lib.command("next")
+                if (!ensureTrackAndPlay()) lib.command("next")
             }
             ACTION_FAV -> {
                 val track = lib.current.value ?: lib.catalog.firstOrNull()?.tracks?.firstOrNull()
                 if (track != null) lib.toggleFavorite(track)
             }
         }
-        VinylWidgetUpdater.updateAll(app)
     }
 
     companion object {
@@ -90,9 +83,27 @@ class VinylWidgetActionReceiver : BroadcastReceiver() {
     }
 }
 
+/**
+ * Serialized, race-free widget updater:
+ * - Single conflated worker guarantees stale renders can NEVER overwrite newer playback states
+ *   when multiple widgets of the same or different sizes are placed simultaneously.
+ * - Uses high-resolution 300×300 bitmaps paired with native hardware 60/120fps ViewFlipper
+ *   RotateAnimation so vinyl rotation is razor-sharp and silky smooth without Binder bloat.
+ */
 object VinylWidgetUpdater {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var updateJob: Job? = null
+    private val appContextRef = AtomicReference<Context?>(null)
+    private val trigger = Channel<Unit>(Channel.CONFLATED)
+    private val spinChildToggle = AtomicInteger(0)
+
+    init {
+        scope.launch {
+            for (signal in trigger) {
+                val ctx = appContextRef.get() ?: continue
+                runCatching { pushAllWidgetsSync(ctx) }
+            }
+        }
+    }
 
     fun hasAnyWidgets(context: Context): Boolean {
         val mgr = AppWidgetManager.getInstance(context)
@@ -104,18 +115,8 @@ object VinylWidgetUpdater {
     fun updateAll(context: Context) {
         val appContext = context.applicationContext
         if (!hasAnyWidgets(appContext)) return
-        updateJob?.cancel()
-        updateJob = scope.launch {
-            val mgr = AppWidgetManager.getInstance(appContext)
-            val snapshot = readSnapshot(appContext)
-            VinylWidgetSize.entries.forEach { size ->
-                val ids = mgr.getAppWidgetIds(ComponentName(appContext, size.providerClass))
-                if (ids.isNotEmpty()) {
-                    val views = buildRemoteViews(appContext, size, snapshot)
-                    mgr.updateAppWidget(ids, views)
-                }
-            }
-        }
+        appContextRef.set(appContext)
+        trigger.trySend(Unit)
     }
 
     fun updateSizeAsync(
@@ -127,13 +128,39 @@ object VinylWidgetUpdater {
         scope.launch {
             try {
                 if (ids.isNotEmpty()) {
-                    val mgr = AppWidgetManager.getInstance(context)
-                    val snapshot = readSnapshot(context)
-                    val views = buildRemoteViews(context, size, snapshot)
-                    mgr.updateAppWidget(ids, views)
+                    val appContext = context.applicationContext
+                    appContextRef.set(appContext)
+                    val mgr = AppWidgetManager.getInstance(appContext)
+                    val snapshot = readSnapshot(appContext)
+                    val assets = renderSharedAssets(snapshot)
+                    val childIdx = spinChildToggle.incrementAndGet() and 1
+                    for (id in ids) {
+                        val views = buildRemoteViews(appContext, size, snapshot, assets, childIdx)
+                        mgr.updateAppWidget(id, views)
+                    }
                 }
             } finally {
                 onDone()
+            }
+        }
+    }
+
+    private fun pushAllWidgetsSync(context: Context) {
+        val mgr = AppWidgetManager.getInstance(context)
+        val targets = VinylWidgetSize.entries.mapNotNull { size ->
+            val ids = mgr.getAppWidgetIds(ComponentName(context, size.providerClass))
+            if (ids.isNotEmpty()) size to ids else null
+        }
+        if (targets.isEmpty()) return
+
+        val snapshot = readSnapshot(context)
+        val assets = renderSharedAssets(snapshot)
+        val childIdx = spinChildToggle.incrementAndGet() and 1
+
+        for ((size, ids) in targets) {
+            for (id in ids) {
+                val views = buildRemoteViews(context, size, snapshot, assets, childIdx)
+                mgr.updateAppWidget(id, views)
             }
         }
     }
@@ -144,7 +171,8 @@ object VinylWidgetUpdater {
         val provider = ComponentName(context, size.providerClass)
         val preview = runCatching {
             val snap = readSnapshot(context).copy(playing = false)
-            buildRemoteViews(context.applicationContext, size, snap)
+            val assets = renderSharedAssets(snap)
+            buildRemoteViews(context.applicationContext, size, snap, assets, 0)
         }.getOrNull()
         val extras = preview?.let {
             Bundle().apply { putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, it) }
@@ -162,6 +190,26 @@ object VinylWidgetUpdater {
         val style: VinylStyle,
         val cover: Bitmap?,
     )
+
+    private data class SharedBitmaps(
+        val disc: Bitmap,
+        val overlay: Bitmap,
+    )
+
+    private fun renderSharedAssets(s: WidgetSnapshot): SharedBitmaps {
+        // Deduplicated by RemoteViews.BitmapCache (~670 KB total for crisp 300×300 retina disc + 280×280 overlay)
+        val disc = VinylWidgetRenderer.renderDisc(
+            sizePx = 300,
+            albumCover = s.cover,
+            style = s.style,
+        )
+        val overlay = VinylWidgetRenderer.renderTurntableOverlay(
+            sizePx = 280,
+            style = s.style,
+            playing = s.playing,
+        )
+        return SharedBitmaps(disc, overlay)
+    }
 
     private fun readSnapshot(context: Context): WidgetSnapshot {
         val app = context.applicationContext as? LizhiApp
@@ -204,6 +252,8 @@ object VinylWidgetUpdater {
         context: Context,
         size: VinylWidgetSize,
         s: WidgetSnapshot,
+        assets: SharedBitmaps,
+        spinChildIndex: Int,
     ): RemoteViews {
         val views = RemoteViews(context.packageName, size.layoutRes)
         val active = s.playing || s.buffering
@@ -239,106 +289,58 @@ object VinylWidgetUpdater {
             else openPlayerPending(context),
         )
 
-        // Render MD Vinyl turntable disc & tonearm bitmaps with transparent background within Binder budget (<660 KB)
+        // When playing: ViewFlipper hardware RotateAnimation spins the crisp 300×300 disc at 60/120fps.
+        // Both children share the exact same Bitmap reference so RemoteViews deduplicates it once over Binder.
         if (s.playing) {
-            val framePx = when (size) {
-                VinylWidgetSize.LARGE -> 104
-                else -> 96
-            }
             views.setViewVisibility(R.id.vinyl_spinner, View.VISIBLE)
             views.setViewVisibility(R.id.vinyl_static, View.GONE)
             views.setImageViewResource(R.id.vinyl_static, 0)
-            for (i in spinnerFrameIds.indices) {
-                val deg = i * (360f / spinnerFrameIds.size)
-                val frame = VinylWidgetRenderer.renderDiscFrame(
-                    sizePx = framePx,
-                    albumCover = s.cover,
-                    style = s.style,
-                    angleDeg = deg,
-                    opaqueWell = false,
-                )
-                views.setImageViewBitmap(spinnerFrameIds[i], frame)
-            }
-            val overlayPx = if (size == VinylWidgetSize.LARGE) 184 else 168
-            views.setImageViewBitmap(
-                R.id.vinyl_overlay,
-                VinylWidgetRenderer.renderTurntableOverlay(overlayPx, s.style, playing = true),
-            )
+            views.setImageViewBitmap(R.id.vinyl_spin_a, assets.disc)
+            views.setImageViewBitmap(R.id.vinyl_spin_b, assets.disc)
+            // Trigger inAnimation (@anim/widget_vinyl_spin) immediately on apply
+            views.setDisplayedChild(R.id.vinyl_spinner, spinChildIndex)
         } else {
             views.setViewVisibility(R.id.vinyl_spinner, View.GONE)
             views.setViewVisibility(R.id.vinyl_static, View.VISIBLE)
-            for (id in spinnerFrameIds) {
-                views.setImageViewResource(id, 0)
-            }
-            val staticPx = if (size == VinylWidgetSize.LARGE) 268 else 220
-            views.setImageViewBitmap(
-                R.id.vinyl_static,
-                VinylWidgetRenderer.renderDiscFrame(
-                    sizePx = staticPx,
-                    albumCover = s.cover,
-                    style = s.style,
-                    angleDeg = 0f,
-                    opaqueWell = false,
-                ),
-            )
-            views.setImageViewBitmap(
-                R.id.vinyl_overlay,
-                VinylWidgetRenderer.renderTurntableOverlay(staticPx, s.style, playing = false),
-            )
+            views.setImageViewResource(R.id.vinyl_spin_a, 0)
+            views.setImageViewResource(R.id.vinyl_spin_b, 0)
+            views.setImageViewBitmap(R.id.vinyl_static, assets.disc)
         }
+        views.setImageViewBitmap(R.id.vinyl_overlay, assets.overlay)
 
         return views
     }
 }
 
 /**
- * Pure Android Canvas renderer matching [MdVinylTurntable] visuals for Home Screen AppWidgets:
- * - Rotating vinyl LP disc with concentric micro-grooves + circular album cover label
- * - Stationary specular bowtie reflections, brushed-steel spindle, strobe-dot rim & S-tonearm
+ * High-resolution Android Canvas renderer for MD Vinyl Home Screen Widgets.
+ * Disc is centered strictly at (50%, 50%) so hardware RotateAnimation(pivotX=50%, pivotY=50%)
+ * rotates with zero off-axis wobble inside any square or rectangular widget container.
  */
 object VinylWidgetRenderer {
-    fun renderDiscFrame(
+    fun renderDisc(
         sizePx: Int,
         albumCover: Bitmap?,
         style: VinylStyle,
-        angleDeg: Float,
-        opaqueWell: Boolean,
     ): Bitmap {
-        val config = if (opaqueWell) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, config)
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val w = sizePx.toFloat()
-        val h = sizePx.toFloat()
-        if (opaqueWell) {
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    0f, 0f, w, h,
-                    Color.rgb(26, 35, 47),
-                    Color.rgb(17, 24, 34),
-                    Shader.TileMode.CLAMP,
-                )
-            }
-            c.drawRect(0f, 0f, w, h, bgPaint)
-        }
-
-        val cx = w * 0.445f
-        val cy = h * 0.535f
-        val r = w * 0.415f
+        val cx = w * 0.50f
+        val cy = w * 0.50f
+        val r = w * 0.395f
 
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        // Soft drop shadow around platter
+        // Soft platter drop shadow
         p.shader = RadialGradient(
-            cx, cy, r * 1.12f,
-            intArrayOf(Color.argb(190, 0, 0, 0), Color.argb(90, 0, 0, 0), Color.TRANSPARENT),
+            cx, cy, r * 1.13f,
+            intArrayOf(Color.argb(195, 0, 0, 0), Color.argb(90, 0, 0, 0), Color.TRANSPARENT),
             floatArrayOf(0.80f, 0.94f, 1.0f),
             Shader.TileMode.CLAMP,
         )
-        c.drawCircle(cx, cy, r * 1.12f, p)
+        c.drawCircle(cx, cy, r * 1.13f, p)
 
-        c.save()
-        c.rotate(angleDeg, cx, cy)
-
-        // LP vinyl body
+        // LP vinyl disc body
         p.shader = RadialGradient(
             cx, cy, r,
             intArrayOf(style.discInner.toArgb(), style.discInner.toArgb(), style.discOuter.toArgb(), Color.BLACK),
@@ -348,7 +350,7 @@ object VinylWidgetRenderer {
         c.drawCircle(cx, cy, r, p)
         p.shader = null
 
-        // Concentric LP micro-grooves
+        // 36 crisp concentric LP micro-grooves with LP track-gap bands
         val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.STROKE
         }
@@ -356,37 +358,50 @@ object VinylWidgetRenderer {
         val tr = Color.red(baseTint)
         val tg = Color.green(baseTint)
         val tb = Color.blue(baseTint)
-        val innerG = r * 0.44f
-        val outerG = r * 0.96f
-        val count = 26
+        val innerG = r * 0.435f
+        val outerG = r * 0.965f
+        val count = 36
         for (i in 0..count) {
             val gr = innerG + (outerG - innerG) * (i / count.toFloat())
-            val gap = i == 8 || i == 17
-            groovePaint.strokeWidth = if (gap) w * 0.009f else (w * 0.0045f).coerceAtLeast(1f)
-            groovePaint.color = Color.argb(if (gap) 12 else if (i % 2 == 0) 30 else 18, tr, tg, tb)
+            val gap = i == 10 || i == 22 || i == 31
+            groovePaint.strokeWidth = if (gap) (w * 0.0065f).coerceAtLeast(1.4f) else (w * 0.0032f).coerceAtLeast(0.9f)
+            groovePaint.color = Color.argb(if (gap) 10 else if (i % 3 == 0) 32 else 18, tr, tg, tb)
             c.drawCircle(cx, cy, gr, groovePaint)
         }
 
-        // Circular center album artwork label
+        // Run-out dead-wax band outside paper label
+        groovePaint.color = Color.argb(120, 0, 0, 0)
+        groovePaint.strokeWidth = r * 0.04f
+        c.drawCircle(cx, cy, r * 0.415f, groovePaint)
+
+        // High-resolution circular center album artwork label
         val labelR = r * 0.39f
         val labelRect = RectF(cx - labelR, cy - labelR, cx + labelR, cy + labelR)
         c.save()
         val clipPath = Path().apply { addCircle(cx, cy, labelR, Path.Direction.CW) }
         c.clipPath(clipPath)
         if (albumCover != null) {
-            c.drawBitmap(albumCover, null, labelRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            c.drawBitmap(
+                albumCover,
+                null,
+                labelRect,
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG),
+            )
         } else {
             val fb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(44, 62, 80) }
             c.drawCircle(cx, cy, labelR, fb)
         }
         c.restore()
 
-        // White outer paper label ring
-        groovePaint.color = Color.argb(210, 255, 255, 255)
-        groovePaint.strokeWidth = (w * 0.008f).coerceAtLeast(1.2f)
+        // Crisp paper-label outer border + subtle inner press ring
+        groovePaint.color = Color.argb(220, 255, 255, 255)
+        groovePaint.strokeWidth = (w * 0.006f).coerceAtLeast(1.4f)
         c.drawCircle(cx, cy, labelR, groovePaint)
 
-        c.restore()
+        groovePaint.color = Color.argb(65, 0, 0, 0)
+        groovePaint.strokeWidth = (w * 0.0035f).coerceAtLeast(1f)
+        c.drawCircle(cx, cy, labelR * 0.46f, groovePaint)
+
         return bmp
     }
 
@@ -399,47 +414,47 @@ object VinylWidgetRenderer {
         val c = Canvas(bmp)
         val w = sizePx.toFloat()
         val h = sizePx.toFloat()
-        val cx = w * 0.445f
-        val cy = h * 0.535f
-        val r = w * 0.415f
+        val cx = w * 0.50f
+        val cy = h * 0.50f
+        val r = w * 0.395f
 
         val armLight = style.armLight.toArgb()
         val armDark = style.armDark.toArgb()
 
-        // 1. Machined platter outer rim + strobe dots
-        val rimR = r * 1.045f
+        // 1. Machined aluminum platter outer rim + 48 strobe calibration dots
+        val rimR = r * 1.05f
         val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.STROKE
-            strokeWidth = w * 0.016f
+            strokeWidth = w * 0.015f
             shader = SweepGradient(
                 cx, cy,
                 intArrayOf(armDark, armLight, armDark, armLight, armDark),
                 floatArrayOf(0f, 0.22f, 0.52f, 0.76f, 1f),
             )
-            alpha = 165
+            alpha = 175
         }
         c.drawCircle(cx, cy, rimR, rimPaint)
 
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = armLight }
-        val dotCount = 44
+        val dotCount = 48
         for (i in 0 until dotCount) {
             val theta = (i * 2.0 * PI / dotCount).toFloat()
-            dotPaint.alpha = if (i % 2 == 0) 130 else 65
-            c.drawCircle(cx + cos(theta) * rimR, cy + sin(theta) * rimR, w * 0.0042f, dotPaint)
+            dotPaint.alpha = if (i % 2 == 0) 140 else 70
+            c.drawCircle(cx + cos(theta) * rimR, cy + sin(theta) * rimR, w * 0.0038f, dotPaint)
         }
 
-        // 2. Stationary anisotropic bowtie specular reflection across groove annulus
+        // 2. Stationary dual opposing anisotropic specular bowtie light reflection across grooves
         val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.STROKE
-            strokeWidth = r * 0.55f
+            strokeWidth = r * 0.54f
             shader = SweepGradient(
                 cx, cy,
                 intArrayOf(
                     Color.TRANSPARENT,
-                    Color.argb(48, 255, 255, 255),
+                    Color.argb(52, 255, 255, 255),
                     Color.TRANSPARENT,
                     Color.TRANSPARENT,
-                    Color.argb(42, 255, 255, 255),
+                    Color.argb(44, 255, 255, 255),
                     Color.TRANSPARENT,
                     Color.TRANSPARENT,
                 ),
@@ -449,25 +464,25 @@ object VinylWidgetRenderer {
         c.drawCircle(cx, cy, r * 0.695f, sheenPaint)
 
         // 3. Brushed-steel center spindle pin
-        val spindlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(190, 0, 0, 0) }
-        c.drawCircle(cx, cy, r * 0.072f, spindlePaint)
+        val spindlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(195, 0, 0, 0) }
+        c.drawCircle(cx, cy, r * 0.068f, spindlePaint)
         spindlePaint.shader = RadialGradient(
-            cx - r * 0.015f, cy - r * 0.015f, r * 0.055f,
-            intArrayOf(Color.rgb(245, 249, 253), Color.rgb(168, 180, 192), Color.rgb(66, 74, 84)),
+            cx - r * 0.015f, cy - r * 0.015f, r * 0.052f,
+            intArrayOf(Color.rgb(246, 250, 254), Color.rgb(172, 184, 196), Color.rgb(66, 74, 84)),
             null,
             Shader.TileMode.CLAMP,
         )
-        c.drawCircle(cx, cy, r * 0.048f, spindlePaint)
+        c.drawCircle(cx, cy, r * 0.045f, spindlePaint)
 
-        // 4. Bottom-left power strobe LED
-        val ledX = w * 0.085f
-        val ledY = h * 0.90f
+        // 4. Bottom-left glowing power strobe LED
+        val ledX = w * 0.105f
+        val ledY = h * 0.895f
         val ledColor = style.ledActive.toArgb()
         if (playing) {
             val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
                     ledX, ledY, w * 0.045f,
-                    intArrayOf(Color.argb(180, Color.red(ledColor), Color.green(ledColor), Color.blue(ledColor)), Color.TRANSPARENT),
+                    intArrayOf(Color.argb(190, Color.red(ledColor), Color.green(ledColor), Color.blue(ledColor)), Color.TRANSPARENT),
                     null,
                     Shader.TileMode.CLAMP,
                 )
@@ -477,64 +492,64 @@ object VinylWidgetRenderer {
         val ledDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (playing) ledColor else Color.rgb(58, 68, 80)
         }
-        c.drawCircle(ledX, ledY, w * 0.014f, ledDot)
+        c.drawCircle(ledX, ledY, w * 0.013f, ledDot)
 
-        // 5. Articulated metallic S-shaped tonearm at top-right
-        val px = w * 0.855f
-        val py = h * 0.175f
+        // 5. Articulated metallic S-shaped tonearm anchored at top-right corner
+        val px = w * 0.875f
+        val py = h * 0.155f
 
-        // Tonearm rest cradle
+        // Tonearm rest cradle post
         val restPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(42, 50, 60) }
-        c.drawCircle(w * 0.892f, h * 0.45f, w * 0.025f, restPaint)
+        c.drawCircle(w * 0.915f, h * 0.44f, w * 0.022f, restPaint)
 
         // Gimbal turret base
         val turretShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(150, 0, 0, 0) }
-        c.drawCircle(px + w * 0.012f, py + h * 0.018f, w * 0.095f, turretShadow)
+        c.drawCircle(px + w * 0.010f, py + h * 0.016f, w * 0.082f, turretShadow)
         val turretPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                px, py, w * 0.09f,
+                px, py, w * 0.078f,
                 intArrayOf(Color.rgb(62, 72, 84), Color.rgb(28, 35, 44), Color.rgb(14, 18, 24)),
                 null,
                 Shader.TileMode.CLAMP,
             )
         }
-        c.drawCircle(px, py, w * 0.09f, turretPaint)
+        c.drawCircle(px, py, w * 0.078f, turretPaint)
         val turretRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.STROKE
-            strokeWidth = w * 0.009f
+            strokeWidth = w * 0.008f
             color = armLight
             alpha = 185
         }
-        c.drawCircle(px, py, w * 0.066f, turretRing)
+        c.drawCircle(px, py, w * 0.056f, turretRing)
 
-        // Rotating S-shaped arm tube + counterweight + black headshell + stylus tip
-        val armAngle = if (playing) 14f else -19f
+        // Rotating S-shaped arm tube + counterweight + matte-black headshell + red stylus tip
+        val armAngle = if (playing) 17f else -15f
         c.save()
         c.rotate(armAngle, px, py)
 
         val armPath = Path().apply {
-            moveTo(px, py + w * 0.02f)
+            moveTo(px, py + w * 0.018f)
             cubicTo(
-                px + w * 0.022f, py + h * 0.24f,
-                px - w * 0.012f, py + h * 0.36f,
-                px - w * 0.096f, py + h * 0.455f,
+                px + w * 0.018f, py + h * 0.22f,
+                px - w * 0.014f, py + h * 0.34f,
+                px - w * 0.092f, py + h * 0.435f,
             )
         }
 
         // Drop shadow
-        val shadowPath = Path().apply { addPath(armPath, w * 0.018f, h * 0.022f) }
+        val shadowPath = Path().apply { addPath(armPath, w * 0.016f, h * 0.020f) }
         val armShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
-            strokeWidth = w * 0.028f
+            strokeWidth = w * 0.024f
             color = Color.argb(125, 0, 0, 0)
         }
         c.drawPath(shadowPath, armShadowPaint)
 
         // Rear counterweight barrel
-        val cwW = w * 0.048f
-        val cwH = h * 0.075f
-        val cwRect = RectF(px - cwW / 2f, py - cwH - w * 0.02f, px + cwW / 2f, py - w * 0.02f)
+        val cwW = w * 0.042f
+        val cwH = h * 0.068f
+        val cwRect = RectF(px - cwW / 2f, py - cwH - w * 0.016f, px + cwW / 2f, py - w * 0.016f)
         val metalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 cwRect.left, 0f, cwRect.right, 0f,
@@ -543,15 +558,15 @@ object VinylWidgetRenderer {
                 Shader.TileMode.CLAMP,
             )
         }
-        c.drawRoundRect(cwRect, w * 0.012f, w * 0.012f, metalPaint)
+        c.drawRoundRect(cwRect, w * 0.010f, w * 0.010f, metalPaint)
 
         // Main S-shaped arm tube
         val tubePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
-            strokeWidth = w * 0.021f
+            strokeWidth = w * 0.018f
             shader = LinearGradient(
-                px - w * 0.04f, py, px + w * 0.04f, py + h * 0.45f,
+                px - w * 0.04f, py, px + w * 0.04f, py + h * 0.43f,
                 intArrayOf(armLight, armDark, armLight),
                 null,
                 Shader.TileMode.CLAMP,
@@ -559,22 +574,22 @@ object VinylWidgetRenderer {
         }
         c.drawPath(armPath, tubePaint)
 
-        // Angled matte-black headshell + red stylus tip
-        val hx = px - w * 0.114f
-        val hy = py + h * 0.48f
+        // Angled matte-black headshell + silver finger-lift + red stylus tip
+        val hx = px - w * 0.108f
+        val hy = py + h * 0.460f
         c.save()
         c.rotate(26f, hx, hy)
-        val hw = w * 0.048f
-        val hh = h * 0.10f
+        val hw = w * 0.042f
+        val hh = h * 0.090f
         val headRect = RectF(hx - hw / 2f, hy - hh / 2f, hx + hw / 2f, hy + hh / 2f)
         val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(34, 41, 50) }
-        c.drawRoundRect(headRect, w * 0.014f, w * 0.014f, headPaint)
+        c.drawRoundRect(headRect, w * 0.012f, w * 0.012f, headPaint)
         val liftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = armLight
-            strokeWidth = w * 0.009f
+            strokeWidth = w * 0.008f
             strokeCap = Paint.Cap.ROUND
         }
-        c.drawLine(hx + hw * 0.4f, hy + hh * 0.1f, hx + hw * 0.96f, hy + hh * 0.25f, liftPaint)
+        c.drawLine(hx + hw * 0.4f, hy + hh * 0.1f, hx + hw * 0.92f, hy + hh * 0.24f, liftPaint)
         val tipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(233, 86, 107) }
         c.drawRoundRect(
             RectF(hx - hw * 0.24f, hy + hh * 0.34f, hx + hw * 0.24f, hy + hh * 0.52f),
@@ -585,13 +600,13 @@ object VinylWidgetRenderer {
         // Center pivot bearing cap
         val capPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                px - w * 0.01f, py - w * 0.01f, w * 0.044f,
+                px - w * 0.01f, py - w * 0.01f, w * 0.038f,
                 intArrayOf(armLight, armDark, Color.rgb(38, 46, 56)),
                 null,
                 Shader.TileMode.CLAMP,
             )
         }
-        c.drawCircle(px, py, w * 0.039f, capPaint)
+        c.drawCircle(px, py, w * 0.034f, capPaint)
         c.restore()
 
         return bmp

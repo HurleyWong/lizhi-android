@@ -1,8 +1,7 @@
 package io.github.hurleywong.lizhi
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -46,7 +45,8 @@ fun AlbumDetail(
     play: (Track, List<Track>) -> Unit,
     add: () -> Unit,
 ) {
-    val tone = tintFor(a.title)
+    val rawTone = tintFor(a.title)
+    val tone by animateColorAsState(targetValue = rawTone, animationSpec = tween(220), label = "album_hero_tone")
     Box(Modifier.fillMaxSize().background(TgCanvas)) {
         LazyColumn(
             state = state,
