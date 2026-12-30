@@ -476,6 +476,7 @@ fun NowPlaying(
     val lib = LocalLibrary.current
     val mode by lib.mode.collectAsState()
     val playing by lib.playing.collectAsState()
+    val buffering by lib.buffering.collectAsState()
     val position by lib.position.collectAsState()
     val duration by lib.duration.collectAsState()
     val vinylStyle by lib.vinylStyle.collectAsState()
@@ -531,14 +532,13 @@ fun NowPlaying(
                 trackKey = t.key,
                 playing = playing,
                 progressFraction = progressFraction,
-                durationMs = duration,
                 style = vinylStyle,
                 modifier = Modifier
                     .padding(vertical = 10.dp)
                     .size(deckSize.coerceAtLeast(180.dp)),
-                onTogglePlay = { lib.command("toggle") },
-                onSeekFraction = { frac ->
-                    if (duration > 0L) lib.command("seek", (frac * duration).toLong())
+                onSetPlaying = { wantPlay ->
+                    if (wantPlay && !playing && !buffering) lib.command("toggle")
+                    else if (!wantPlay && (playing || buffering)) lib.command("pause")
                 },
             )
 

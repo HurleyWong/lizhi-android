@@ -11,7 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -136,7 +136,8 @@ fun rememberTurntableAngle(playing: Boolean, targetDegPerSec: Float = 42f): Stat
  * - High-precision 33⅓ RPM spinning vinyl disc with 48 micro-grooves, stationary conical specular
  *   light reflection, rotating center album artwork label, and brushed-steel spindle
  * - Articulated metallic S-shaped tonearm with spring-bounce needle drop, real-time track-progress
- *   sweep, and interactive horizontal needle-drag scrubbing
+ *   sweep, and physical drag-to-play / drag-off-to-pause control (placing the arm on the record
+ *   plays; lifting/moving the arm off the record pauses — never seeks the progress bar)
  */
 @Composable
 fun MdVinylTurntable(
@@ -144,14 +145,12 @@ fun MdVinylTurntable(
     trackKey: String,
     playing: Boolean,
     progressFraction: Float,
-    durationMs: Long,
     style: VinylStyle,
     modifier: Modifier = Modifier,
-    onTogglePlay: () -> Unit,
-    onSeekFraction: (Float) -> Unit,
+    onSetPlaying: (Boolean) -> Unit,
 ) {
     val discAngle by rememberTurntableAngle(playing = playing, targetDegPerSec = 42f)
-    var dragFraction by remember(trackKey) { mutableStateOf<Float?>(null) }
+    var dragArmAngle by remember(trackKey) { mutableStateOf<Float?>(null) }
 
     // Brief lift when switching tracks so the tonearm visibly lifts and drops onto the new record
     var swapping by remember { mutableStateOf(false) }
@@ -165,25 +164,32 @@ fun MdVinylTurntable(
         }
     }
 
-    val activeFraction = (dragFraction ?: progressFraction).coerceIn(0f, 1f)
+    val restAngle = -20f
+    val engageThreshold = -4f
+    val engagedAngle = 5f + progressFraction.coerceIn(0f, 1f) * 21f
     val targetArmAngle = when {
-        dragFraction != null -> 5f + activeFraction * 21f
-        playing && !swapping -> 5f + activeFraction * 21f
-        else -> -20f
+        dragArmAngle != null -> dragArmAngle!!
+        playing && !swapping -> engagedAngle
+        else -> restAngle
     }
     val armAngle by animateFloatAsState(
         targetValue = targetArmAngle,
         animationSpec = spring(
-            dampingRatio = if (playing && dragFraction == null) 0.58f else 0.78f,
-            stiffness = if (dragFraction != null) Spring.StiffnessHigh else 165f,
+            dampingRatio = if (playing && dragArmAngle == null) 0.58f else 0.78f,
+            stiffness = if (dragArmAngle != null) Spring.StiffnessHigh else 165f,
         ),
         label = "tonearm_angle",
     )
     val armShadowLift by animateFloatAsState(
-        targetValue = if (playing && !swapping && dragFraction == null) 0f else 1f,
+        targetValue = if (playing && !swapping && dragArmAngle == null) 0f else 1f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 220f),
         label = "tonearm_lift",
     )
+
+    val livePlaying by rememberUpdatedState(playing)
+    val liveArmAngle by rememberUpdatedState(armAngle)
+    val liveEngagedAngle by rememberUpdatedState(engagedAngle)
+    val liveOnSetPlaying by rememberUpdatedState(onSetPlaying)
 
     val deckShape = RoundedCornerShape(30.dp)
     BoxWithConstraints(
@@ -193,35 +199,38 @@ fun MdVinylTurntable(
             .clip(deckShape)
             .background(Brush.linearGradient(listOf(style.deckTop, style.deckBottom)))
             .border(1.dp, style.deckBorder, deckShape)
-            .pointerInput(trackKey, durationMs) {
-                var accum = 0f
-                detectHorizontalDragGestures(
+            .pointerInput(trackKey) {
+                var currentAngle = restAngle
+                detectDragGestures(
                     onDragStart = {
-                        if (durationMs > 0L) {
-                            accum = progressFraction.coerceIn(0f, 1f)
-                            dragFraction = accum
-                        }
+                        currentAngle = liveArmAngle
+                        dragArmAngle = currentAngle
                     },
-                    onHorizontalDrag = { change, dragAmount ->
-                        if (durationMs > 0L) {
-                            change.consume()
-                            // Dragging left moves tonearm inward (forward), right moves outward (backward)
-                            val delta = -dragAmount / (size.width * 0.42f)
-                            accum = (accum + delta).coerceIn(0f, 1f)
-                            dragFraction = accum
-                        }
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        // Dragging left places the tonearm onto the vinyl (play); dragging right lifts it off (pause)
+                        val degPerPx = 46f / (size.width * 0.32f).coerceAtLeast(1f)
+                        val maxAngle = liveEngagedAngle.coerceAtLeast(16f)
+                        currentAngle = (currentAngle - dragAmount.x * degPerPx).coerceIn(restAngle - 2f, maxAngle)
+                        dragArmAngle = currentAngle
                     },
                     onDragEnd = {
-                        dragFraction?.let { onSeekFraction(it) }
-                        dragFraction = null
+                        val finalAngle = dragArmAngle
+                        dragArmAngle = null
+                        if (finalAngle != null) {
+                            val onRecord = finalAngle >= engageThreshold
+                            if (onRecord != livePlaying) {
+                                liveOnSetPlaying(onRecord)
+                            }
+                        }
                     },
-                    onDragCancel = { dragFraction = null },
+                    onDragCancel = { dragArmAngle = null },
                 )
             }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onTogglePlay,
+                onClick = { liveOnSetPlaying(!livePlaying) },
             ),
     ) {
         val deckSize = maxWidth
@@ -377,24 +386,34 @@ fun MdVinylTurntable(
             )
         }
 
-        // 4. Interactive needle-scrubbing live timestamp pill (visible while dragging tonearm)
-        val scrub = dragFraction
-        if (scrub != null && durationMs > 0L) {
+        // 4. Interactive tonearm play/pause status hint pill (visible while dragging tonearm)
+        val draggingAngle = dragArmAngle
+        if (draggingAngle != null) {
+            val onRecord = draggingAngle >= engageThreshold
+            val hint = when {
+                onRecord && !playing -> "松手开始播放"
+                !onRecord && playing -> "松手暂停播放"
+                onRecord -> "保持播放"
+                else -> "放上唱片开始播放"
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 12.dp)
                     .clip(CircleShape)
                     .background(Color(0xD90E1621))
-                    .border(0.8.dp, TgAccentSoft.copy(alpha = 0.65f), CircleShape)
+                    .border(
+                        0.8.dp,
+                        if (onRecord) TgAccentSoft.copy(alpha = 0.72f) else TgBorder,
+                        CircleShape,
+                    )
                     .padding(horizontal = 12.dp, vertical = 5.dp),
             ) {
                 Text(
-                    text = "${formatTime((scrub * durationMs).toLong())}  /  ${formatTime(durationMs)}",
-                    color = TgTextPrimary,
-                    fontFamily = Mono,
+                    text = hint,
+                    color = if (onRecord) TgTextPrimary else TgTextSecondary,
                     fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                 )
             }
         }
