@@ -1,6 +1,18 @@
 package io.github.hurleywong.lizhi
 
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -46,9 +58,27 @@ import dev.chrisbanes.haze.glass.hazeGlass
 import dev.chrisbanes.haze.glass.hazeGlassContainer
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
+    private data class PipConfig(val autoEnter: Boolean = false, val playing: Boolean = false, val ratio: Float = 16f / 9f)
+
+    private val inPipFlow = MutableStateFlow(false)
+    private var pipConfig = PipConfig()
+    internal var onPipCommand: ((String) -> Unit)? = null
+
+    private val pipActionName get() = "$packageName.PIP_CONTROL"
+    val supportsPip: Boolean
+        get() = packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val cmd = intent?.getStringExtra("cmd") ?: return
+            onPipCommand?.invoke(cmd)
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         val lib = (application as LizhiApp).library
@@ -58,18 +88,97 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(SystemBarStyle.dark(0), SystemBarStyle.dark(0))
+        val filter = IntentFilter(pipActionName)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(pipReceiver, filter, RECEIVER_NOT_EXPORTED)
+        else registerReceiver(pipReceiver, filter)
+        inPipFlow.value = isInPictureInPictureMode
         val features = WindowInfoTracker.getOrCreate(this).windowLayoutInfo(this).map { info ->
             info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
         }
         setContent {
             val fold by features.collectAsState(null)
+            val inPip by inPipFlow.collectAsState()
             val app = application as LizhiApp
             MaterialTheme(colorScheme = TgDarkColorScheme) {
                 CompositionLocalProvider(LocalLibrary provides app.library) {
-                    Home(fold, app.updater)
+                    Home(fold, inPip, app.updater)
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        onPipCommand = null
+        runCatching { unregisterReceiver(pipReceiver) }
+        super.onDestroy()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipFlow.value = isInPictureInPictureMode
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31 && supportsPip && pipConfig.autoEnter && pipConfig.playing) {
+            enterVideoPip(pipConfig.playing, pipConfig.ratio)
+        }
+    }
+
+    private fun pipAction(iconRes: Int, title: String, cmd: String, code: Int): RemoteAction {
+        val intent = Intent(pipActionName).setPackage(packageName).putExtra("cmd", cmd)
+        val pending = PendingIntent.getBroadcast(
+            this,
+            code,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return RemoteAction(Icon.createWithResource(this, iconRes), title, title, pending)
+    }
+
+    private fun buildPipParams(autoEnter: Boolean, playing: Boolean, ratio: Float): PictureInPictureParams {
+        val clamped = ratio.coerceIn(0.5f, 2.35f)
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational((clamped * 1000).toInt(), 1000))
+            .setActions(
+                listOf(
+                    pipAction(android.R.drawable.ic_media_rew, "快退 15 秒", PIP_REWIND, 1),
+                    pipAction(
+                        if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                        if (playing) "暂停" else "播放",
+                        PIP_TOGGLE,
+                        2,
+                    ),
+                    pipAction(android.R.drawable.ic_media_ff, "快进 15 秒", PIP_FORWARD, 3),
+                )
+            )
+        if (Build.VERSION.SDK_INT >= 31) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    fun updatePipParams(autoEnter: Boolean, playing: Boolean, ratio: Float) {
+        pipConfig = PipConfig(autoEnter, playing, ratio)
+        if (!supportsPip) return
+        runCatching { setPictureInPictureParams(buildPipParams(autoEnter, playing, ratio)) }
+    }
+
+    fun enterVideoPip(playing: Boolean, ratio: Float) {
+        if (!supportsPip) {
+            (application as LizhiApp).library.message("当前设备不支持小窗播放")
+            return
+        }
+        val auto = (application as LizhiApp).library.pipEnabled.value
+        runCatching { enterPictureInPictureMode(buildPipParams(auto, playing, ratio)) }
+            .onFailure { (application as LizhiApp).library.message("无法进入小窗模式，请检查系统画中画权限") }
+    }
+
+    companion object {
+        const val PIP_TOGGLE = "toggle"
+        const val PIP_REWIND = "rewind"
+        const val PIP_FORWARD = "forward"
     }
 }
 
@@ -87,10 +196,11 @@ private val navTabs = listOf(
 private val albumFilters = listOf("全部", "录音室", "现场录音", "合集")
 
 @Composable
-private fun Home(fold: FoldingFeature?, updater: Updater) {
+private fun Home(fold: FoldingFeature?, inPip: Boolean, updater: Updater) {
     val lib = LocalLibrary.current
     val files by lib.files.collectAsState()
     val fav by lib.favorites.collectAsState()
+    val pipEnabled by lib.pipEnabled.collectAsState()
     val importing by lib.progress.collectAsState()
     val scanning by lib.scanning.collectAsState()
     val progress = importing ?: if (scanning) "正在查找手机音乐…" else null
@@ -141,16 +251,57 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
         }
     }
     val album = albums.firstOrNull { it.title == detail } ?: filteredAlbums.firstOrNull() ?: albums.first()
-    val selectedVideo = liveVideos.firstOrNull { it.id == activeVideoId } ?: liveVideos[2]
+    val selectedVideo = liveVideos.firstOrNull { it.id == activeVideoId } ?: videoController.current ?: liveVideos[2]
     val showVideoDetail = activeVideoId != null
     val showPlayer = player && current != null
     val trackScroll = key(album.title) { rememberLazyListState() }
     val context = LocalContext.current
+    val mainActivity = remember(context) { context.findActivity() as? MainActivity }
+    val pipSupported = mainActivity?.supportsPip == true
     var scanTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var permissionDenied by rememberSaveable { mutableStateOf(false) }
     var missingAlbum by rememberSaveable { mutableStateOf<String?>(null) }
     var access by remember { mutableStateOf(context.canReadMusic()) }
     val openAdd = { link = null; missingAlbum = null; adding = true }
+
+    // Wire PiP RemoteAction commands & reactive Android 12+ auto-enter PiP params
+    DisposableEffect(mainActivity, videoController) {
+        mainActivity?.onPipCommand = { cmd ->
+            when (cmd) {
+                MainActivity.PIP_TOGGLE -> videoController.togglePlay()
+                MainActivity.PIP_REWIND -> videoController.seekBy(-15_000L)
+                MainActivity.PIP_FORWARD -> videoController.seekBy(15_000L)
+            }
+        }
+        onDispose { mainActivity?.onPipCommand = null }
+    }
+
+    val shouldAutoPip = pipSupported && pipEnabled && videoController.current != null && videoController.isActive
+    LaunchedEffect(mainActivity, shouldAutoPip, videoController.playing, videoController.aspectRatio) {
+        mainActivity?.updatePipParams(shouldAutoPip, videoController.playing, videoController.aspectRatio)
+    }
+
+    LaunchedEffect(inPip) {
+        if (inPip) {
+            videoFullscreen = false
+            videoController.current?.let { activeVideoId = it.id }
+        }
+    }
+
+    if (inPip) {
+        val pipVideo = videoController.current ?: selectedVideo
+        PiPVideoSurface(video = pipVideo, controller = videoController)
+        return
+    }
+
+    val enterPipNow: () -> Unit = {
+        val target = videoController.current ?: selectedVideo
+        if (!videoController.isActive) {
+            videoController.play(target)
+        }
+        videoFullscreen = false
+        mainActivity?.enterVideoPip(playing = true, ratio = videoController.aspectRatio)
+    }
 
     fun discover(target: String?) {
         lib.refreshMusic { tracks ->
@@ -191,20 +342,28 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
         }
     }
     val play: (Track, List<Track>) -> Unit = { t, list ->
-        videoController.pause()
+        videoController.stopAndClear()
         if (t.playable) lib.play(t, list) else scan(t.key)
     }
+    // Browsing albums does NOT pause an actively playing video.
     val openAlbum: (Album) -> Unit = {
-        videoController.pause()
         activeVideoId = null
         detail = it.title
         player = false
     }
+    // Selecting a concert video opens its player preview without auto-playing.
     val openVideo: (LiveVideo) -> Unit = {
         detail = null
         player = false
         activeVideoId = it.id
-        videoController.open(it, autoPlay = true)
+        videoController.select(it)
+    }
+    val returnToPlayingVideo: (LiveVideo) -> Unit = { v ->
+        tab = 1
+        detail = null
+        player = false
+        search = false
+        activeVideoId = v.id
     }
     val closeSearch = { query = ""; search = false }
 
@@ -212,6 +371,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
     val detailHaze = rememberHazeState()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val playingVideo = videoController.current?.takeIf { videoController.miniVisible }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(TgCanvas)) {
         val density = LocalDensity.current
@@ -226,7 +386,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
             when {
                 videoFullscreen -> videoFullscreen = false
                 showPlayer -> player = false
-                showVideoDetail -> { videoController.pause(); activeVideoId = null }
+                showVideoDetail -> activeVideoId = null
                 detail != null -> detail = null
                 search -> closeSearch()
             }
@@ -235,12 +395,14 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
         val browse: @Composable (Boolean, Boolean) -> Unit = { useTopInset, useBottomInset ->
             val topInset = if (useTopInset) statusTop else 0.dp
             val bottomInset = if (useBottomInset) navBottom else 0.dp
-            val showMiniInBrowse = !split && detail == null && !showVideoDetail && !showPlayer && current != null
+            val showMiniVideoInBrowse = !split && detail == null && !showVideoDetail && !showPlayer && playingVideo != null
+            val showMiniAudioInBrowse = !split && detail == null && !showVideoDetail && !showPlayer && !showMiniVideoInBrowse && current != null
+            val hasFloatingMini = showMiniVideoInBrowse || showMiniAudioInBrowse
             val contentTop = topInset + 72.dp
             val contentBottom = bottomInset + when {
-                search && showMiniInBrowse -> 96.dp
+                search && hasFloatingMini -> 96.dp
                 search -> 24.dp
-                showMiniInBrowse -> 158.dp
+                hasFloatingMini -> 158.dp
                 else -> 88.dp
             }
 
@@ -366,7 +528,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                     }
                 }
 
-                // Floating bottom dock: MiniPlayer (on narrow browse) + Telegram Liquid Glass 4-tab pill
+                // Floating bottom dock: MiniVideo / MiniAudio + Telegram Liquid Glass 4-tab pill
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -377,7 +539,15 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (showMiniInBrowse) {
+                    if (showMiniVideoInBrowse) {
+                        MiniVideoPlayer(
+                            video = playingVideo,
+                            controller = videoController,
+                            hazeState = browseHaze,
+                            open = { returnToPlayingVideo(playingVideo) },
+                            close = { videoController.stopAndClear() },
+                        )
+                    } else if (showMiniAudioInBrowse) {
                         MiniPlayer(
                             t = current!!,
                             hazeState = browseHaze,
@@ -390,7 +560,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                             selected = tab,
                             hazeState = browseHaze,
                             onSelect = {
-                                if (tab == 1 && it != 1) videoController.pause()
+                                // Switching tabs never pauses an actively playing video.
                                 tab = it
                                 detail = null
                                 if (it != 1) activeVideoId = null
@@ -404,6 +574,7 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
         val right: @Composable (Boolean, Boolean) -> Unit = { useTopInset, useBottomInset ->
             val topInset = if (useTopInset) statusTop else 0.dp
             val bottomInset = if (useBottomInset) navBottom else 0.dp
+            val showingVideoPane = !showPlayer && (showVideoDetail || (split && tab == 1 && detail == null))
             Box(Modifier.fillMaxSize().background(TgCanvas)) {
                 when {
                     showPlayer -> NowPlaying(
@@ -414,19 +585,22 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                         queue = { queue = true },
                         settings = { settings = true },
                     )
-                    showVideoDetail || (split && tab == 1 && detail == null) -> LiveVideoDetailScreen(
+                    showingVideoPane -> LiveVideoDetailScreen(
                         video = selectedVideo,
                         controller = videoController,
                         split = split,
-                        attachSurface = !videoFullscreen,
+                        attachSurface = !videoFullscreen && !inPip,
+                        pipSupported = pipSupported,
                         hazeState = detailHaze,
                         topInset = topInset,
                         bottomPadding = bottomInset + 24.dp,
-                        onBack = { videoController.pause(); activeVideoId = null },
+                        onBack = { activeVideoId = null },
                         onSelect = openVideo,
                         onFullscreen = { videoFullscreen = true },
+                        onEnterPip = enterPipNow,
                     )
                     split || detail != null -> key(album.title) {
+                        val hasMini = playingVideo != null || current != null
                         Box(Modifier.fillMaxSize()) {
                             AlbumDetail(
                                 a = album,
@@ -434,12 +608,28 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                                 state = trackScroll,
                                 hazeState = detailHaze,
                                 topInset = topInset,
-                                bottomPadding = bottomInset + if (current != null) 92.dp else 24.dp,
+                                bottomPadding = bottomInset + if (hasMini) 92.dp else 24.dp,
                                 back = { detail = null },
                                 play = play,
                                 add = openAdd,
                             )
-                            if (current != null) {
+                            if (playingVideo != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .padding(bottom = bottomInset + 10.dp),
+                                ) {
+                                    MiniVideoPlayer(
+                                        video = playingVideo,
+                                        controller = videoController,
+                                        hazeState = detailHaze,
+                                        open = { returnToPlayingVideo(playingVideo) },
+                                        close = { videoController.stopAndClear() },
+                                    )
+                                }
+                            } else if (current != null) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
@@ -500,17 +690,20 @@ private fun Home(fold: FoldingFeature?, updater: Updater) {
                 Text(progress, color = TgTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
+
         if (videoFullscreen) {
             FullscreenLiveVideoOverlay(
                 video = selectedVideo,
                 controller = videoController,
+                pipSupported = pipSupported,
                 onExit = { videoFullscreen = false },
+                onEnterPip = enterPipNow,
             )
         }
     }
 
     if (queue) QueueDialog { queue = false }
-    if (settings) SettingsDialog(updater) { settings = false }
+    if (settings) SettingsDialog(updater, pipSupported) { settings = false }
     if (adding) {
         val requested = all.firstOrNull { it.key == link }
         fun cancel() { adding = false; link = null; permissionDenied = false; missingAlbum = null }

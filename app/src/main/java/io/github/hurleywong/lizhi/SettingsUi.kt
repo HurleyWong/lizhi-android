@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -33,10 +34,11 @@ private fun formatCacheSize(bytes: Long): String = when {
 }
 
 @Composable
-fun SettingsDialog(updater: Updater, close: () -> Unit) {
+fun SettingsDialog(updater: Updater, pipSupported: Boolean = true, close: () -> Unit) {
     val context = LocalContext.current
     val lib = LocalLibrary.current
     val state by updater.state.collectAsState()
+    val pipEnabled by lib.pipEnabled.collectAsState()
     val scope = rememberCoroutineScope()
     var cacheBytes by remember { mutableLongStateOf(0L) }
     var clearing by remember { mutableStateOf(false) }
@@ -175,6 +177,29 @@ fun SettingsDialog(updater: Updater, close: () -> Unit) {
                     }
                 }
 
+                // Desktop Picture-in-Picture toggle card
+                if (pipSupported) {
+                    SettingsSectionCard(
+                        icon = Icons.Rounded.PictureInPictureAlt,
+                        iconTint = TgAccentSoft,
+                        title = "桌面小窗播放",
+                        subtitle = if (pipEnabled) "退至桌面时自动以画中画继续播放视频" else "已关闭，退至桌面时暂停视频",
+                        trailing = {
+                            Switch(
+                                checked = pipEnabled,
+                                onCheckedChange = { lib.setPipEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = TgAccent,
+                                    uncheckedThumbColor = TgTextSecondary,
+                                    uncheckedTrackColor = TgSurface,
+                                    uncheckedBorderColor = TgBorder,
+                                ),
+                            )
+                        },
+                    )
+                }
+
                 // Online audio cache grouped card
                 SettingsSectionCard(
                     icon = Icons.Rounded.Storage,
@@ -269,7 +294,14 @@ private fun SettingsSectionCard(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, color = TgTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Muted(subtitle)
+                Text(
+                    text = subtitle,
+                    color = TgTextSecondary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             if (trailing != null) {
                 Spacer(Modifier.width(8.dp))

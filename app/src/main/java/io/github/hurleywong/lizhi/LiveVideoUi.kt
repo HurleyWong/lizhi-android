@@ -102,14 +102,19 @@ class LiveVideoController(context: Context, private val lib: Library) {
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    var miniVisible by mutableStateOf(false)
+        private set
+
+    val isActive: Boolean get() = playing || buffering
 
     private var mirrors: List<String> = emptyList()
+    private var preparedForId: String? = null
     private var released = false
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
             when (state) {
-                Player.STATE_BUFFERING -> {
+                Player.STATE_BUFFERING -> if (player.playWhenReady) {
                     buffering = true
                     playing = false
                 }
@@ -144,12 +149,12 @@ class LiveVideoController(context: Context, private val lib: Library) {
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0) {
                 aspectRatio = ((videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height)
-                    .coerceIn(0.75f, 2.5f)
+                    .coerceIn(0.75f, 2.35f)
             }
         }
 
         override fun onPlayerError(e: PlaybackException) {
-            val v = current ?: return
+            if (current == null) return
             if (mirrorIndex + 1 < mirrors.size) {
                 mirrorIndex++
                 prepareCurrent(resumePos = position.coerceAtLeast(0L), autoPlay = true)
@@ -166,33 +171,55 @@ class LiveVideoController(context: Context, private val lib: Library) {
         player.addListener(listener)
     }
 
-    fun open(video: LiveVideo, autoPlay: Boolean = true, fromStart: Boolean = false) {
+    /**
+     * Bind a video for viewing without auto-playing.
+     * If this exact video is already active/current, keep its state untouched.
+     */
+    fun select(video: LiveVideo) {
         if (released) return
-        if (current?.id == video.id && !fromStart && error == null) {
-            if (autoPlay && !playing) {
-                lib.pausePlayback()
-                player.playWhenReady = true
-            }
-            return
-        }
+        if (current?.id == video.id) return
         saveProgress()
+        player.playWhenReady = false
+        player.stop()
+        player.clearMediaItems()
+        preparedForId = null
         current = video
         mirrors = liveVideoMirrors(video.url)
         mirrorIndex = 0
+        playing = false
+        buffering = false
         firstFrame = false
         duration = 0L
         buffered = 0L
         error = null
-        val startPos = if (fromStart) 0L else lib.videoPosition(video.id)
+        miniVisible = false
+        position = lib.videoPosition(video.id)
+    }
+
+    /** Explicitly start playing a concert video (e.g., user tapped Play or Restart). */
+    fun play(video: LiveVideo, fromStart: Boolean = false) {
+        if (released) return
+        if (current?.id != video.id) {
+            select(video)
+        }
+        val startPos = if (fromStart) 0L else position.coerceAtLeast(0L)
         position = startPos
-        if (autoPlay) lib.pausePlayback()
-        prepareCurrent(resumePos = startPos, autoPlay = autoPlay)
+        miniVisible = true
+        lib.pausePlayback()
+        if (preparedForId == video.id && !fromStart && error == null && player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED) {
+            player.playWhenReady = true
+        } else {
+            firstFrame = false
+            prepareCurrent(resumePos = startPos, autoPlay = true)
+        }
     }
 
     private fun prepareCurrent(resumePos: Long, autoPlay: Boolean) {
+        val video = current ?: return
         val url = mirrors.getOrNull(mirrorIndex) ?: return
         buffering = autoPlay
         error = null
+        preparedForId = video.id
         val item = MediaItem.Builder()
             .setUri(url)
             .setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -213,18 +240,13 @@ class LiveVideoController(context: Context, private val lib: Library) {
             return
         }
         if (player.playbackState == Player.STATE_ENDED) {
-            open(v, autoPlay = true, fromStart = true)
+            play(v, fromStart = true)
             return
         }
         if (playing || buffering) {
             pause()
         } else {
-            lib.pausePlayback()
-            if (player.playbackState == Player.STATE_IDLE) {
-                prepareCurrent(position, autoPlay = true)
-            } else {
-                player.playWhenReady = true
-            }
+            play(v, fromStart = false)
         }
     }
 
@@ -236,11 +258,24 @@ class LiveVideoController(context: Context, private val lib: Library) {
         buffering = false
     }
 
+    fun stopAndClear() {
+        if (released) return
+        saveProgress()
+        player.playWhenReady = false
+        player.stop()
+        player.clearMediaItems()
+        preparedForId = null
+        playing = false
+        buffering = false
+        firstFrame = false
+        miniVisible = false
+    }
+
     fun seekTo(ms: Long) {
         if (released) return
         val clamped = if (duration > 0L) ms.coerceIn(0L, duration) else ms.coerceAtLeast(0L)
         position = clamped
-        player.seekTo(clamped)
+        if (preparedForId == current?.id) player.seekTo(clamped)
         current?.let { lib.saveVideoPosition(it.id, clamped) }
     }
 
@@ -250,14 +285,17 @@ class LiveVideoController(context: Context, private val lib: Library) {
         if (mirrors.isEmpty()) return
         val target = index.coerceIn(0, mirrors.lastIndex)
         mirrorIndex = target
-        firstFrame = false
-        lib.pausePlayback()
-        prepareCurrent(resumePos = position, autoPlay = true)
+        if (playing || buffering || preparedForId == current?.id) {
+            firstFrame = false
+            lib.pausePlayback()
+            prepareCurrent(resumePos = position, autoPlay = true)
+        }
     }
 
     fun retry() {
-        if (current == null) return
+        val v = current ?: return
         lib.pausePlayback()
+        firstFrame = false
         prepareCurrent(resumePos = position, autoPlay = true)
     }
 
@@ -276,7 +314,7 @@ class LiveVideoController(context: Context, private val lib: Library) {
     fun syncTick() {
         if (released) return
         val state = player.playbackState
-        if (state == Player.STATE_READY || state == Player.STATE_BUFFERING) {
+        if (preparedForId == current?.id && (state == Player.STATE_READY || state == Player.STATE_BUFFERING)) {
             position = player.currentPosition.coerceAtLeast(0L)
             buffered = player.bufferedPosition.coerceAtLeast(0L)
             val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
@@ -287,7 +325,7 @@ class LiveVideoController(context: Context, private val lib: Library) {
     fun saveProgress() {
         if (released) return
         val v = current ?: return
-        val pos = if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING) {
+        val pos = if (preparedForId == v.id && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)) {
             player.currentPosition.coerceAtLeast(0L)
         } else position
         if (pos > 0L) lib.saveVideoPosition(v.id, pos)
@@ -319,6 +357,8 @@ fun rememberLiveVideoController(lib: Library): LiveVideoController {
 
     DisposableEffect(lifecycle, controller) {
         val observer = LifecycleEventObserver { _, event ->
+            // In PiP mode Android stays in PAUSED (not STOPPED).
+            // ON_STOP only fires when backgrounded without PiP or when the PiP window is dismissed.
             if (event == Lifecycle.Event.ON_STOP) controller.pause()
         }
         lifecycle.addObserver(observer)
@@ -330,7 +370,7 @@ fun rememberLiveVideoController(lib: Library): LiveVideoController {
     return controller
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
@@ -357,7 +397,7 @@ fun LiveVideoList(
     ) {
         itemsIndexed(liveVideos, key = { _, v -> v.id }) { _, v ->
             val isActive = selectedId == v.id
-            val isPlayingThis = controller.current?.id == v.id && (controller.playing || controller.buffering)
+            val isPlayingThis = controller.current?.id == v.id && controller.isActive
             val savedPos = remember(v.id, controller.current?.id, controller.position) {
                 if (controller.current?.id == v.id && controller.position > 0L) controller.position
                 else lib.videoPosition(v.id)
@@ -482,17 +522,22 @@ fun LiveVideoDetailScreen(
     controller: LiveVideoController,
     split: Boolean,
     attachSurface: Boolean,
+    pipSupported: Boolean,
     hazeState: HazeState,
     topInset: Dp,
     bottomPadding: Dp,
     onBack: () -> Unit,
     onSelect: (LiveVideo) -> Unit,
     onFullscreen: () -> Unit,
+    onEnterPip: () -> Unit,
 ) {
+    val lib = LocalLibrary.current
+    val pipEnabled by lib.pipEnabled.collectAsState()
     val tone = tintFor(video.coverKey)
+    // Bind selected video without auto-playing: user explicitly taps Play to start.
     LaunchedEffect(video.id) {
         if (controller.current?.id != video.id) {
-            controller.open(video, autoPlay = true)
+            controller.select(video)
         }
     }
 
@@ -515,7 +560,6 @@ fun LiveVideoDetailScreen(
                         .padding(top = topInset + 66.dp, start = 14.dp, end = 14.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    // 16:9 Live Video Player with rounded corners and Haze Liquid Glass HUD
                     LiveVideoSurface(
                         video = video,
                         controller = controller,
@@ -529,7 +573,6 @@ fun LiveVideoDetailScreen(
                         onToggleFullscreen = onFullscreen,
                     )
 
-                    // Metadata & mirror line selector card
                     TgGroupedCard {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -567,7 +610,6 @@ fun LiveVideoDetailScreen(
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                             )
-                            // CDN line switcher + actions
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -597,9 +639,49 @@ fun LiveVideoDetailScreen(
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .background(TgAccentMuted)
-                                        .clickable { controller.open(video, autoPlay = true, fromStart = true) }
+                                        .clickable { controller.play(video, fromStart = true) }
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                 )
+                            }
+                            if (pipSupported) {
+                                HorizontalDivider(thickness = 0.6.dp, color = TgDivider)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            val next = !pipEnabled
+                                            lib.setPipEnabled(next)
+                                            lib.message(if (next) "已开启退至桌面自动小窗播放" else "已关闭退至桌面自动小窗播放")
+                                        }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PictureInPictureAlt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = if (pipEnabled) TgAccentSoft else TgTextSecondary,
+                                    )
+                                    Text(
+                                        text = "退至桌面自动小窗播放",
+                                        color = TgTextPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = if (pipEnabled) "已开启" else "已关闭",
+                                        color = if (pipEnabled) Color.White else TgTextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (pipEnabled) TgAccent else TgSurfaceHigh)
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -653,7 +735,7 @@ fun LiveVideoDetailScreen(
                                 )
                                 Muted("${v.year} · ${v.venue}")
                             }
-                            if (active) {
+                            if (active && controller.isActive) {
                                 Icon(Icons.Rounded.GraphicEq, "当前录像", Modifier.size(20.dp), tint = TgAccentSoft)
                             }
                         }
@@ -669,7 +751,7 @@ fun LiveVideoDetailScreen(
             }
         }
 
-        // Floating progressive-blur top bar
+        // Floating progressive-blur top bar with PiP + Fullscreen buttons
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -677,11 +759,163 @@ fun LiveVideoDetailScreen(
                 .hazeBlur(input = HazeInput.Sources(hazeState), style = TopBarBlurStyle)
                 .padding(top = topInset + 8.dp, bottom = 14.dp, start = 14.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!split) GlassCircleButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", hazeState, click = onBack)
             Title("Live 现场", Modifier.weight(1f), 18)
+            if (pipSupported) {
+                GlassCircleButton(Icons.Rounded.PictureInPictureAlt, "小窗播放", hazeState, click = onEnterPip)
+            }
             GlassCircleButton(Icons.Rounded.Fullscreen, "全屏播放", hazeState, click = onFullscreen)
+        }
+    }
+}
+
+/** Floating Liquid Glass Mini Video Bar shown when a concert video continues playing while browsing other tabs. */
+@Composable
+fun MiniVideoPlayer(
+    video: LiveVideo,
+    controller: LiveVideoController,
+    hazeState: HazeState,
+    open: () -> Unit,
+    close: () -> Unit,
+) {
+    val tone = tintFor(video.coverKey)
+    Box(
+        modifier = Modifier
+            .widthIn(max = 520.dp)
+            .fillMaxWidth()
+            .hazeGlass(input = HazeInput.Sources(hazeState), style = GlassMiniPlayerStyle),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(MiniPlayerShape)
+                .background(Brush.horizontalGradient(listOf(tone.copy(alpha = 0.24f), Color.Transparent)))
+                .clickable(onClick = open),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 9.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(44.dp)) {
+                    Cover(
+                        title = video.coverKey,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(0.6.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.SmartDisplay,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(2.dp)
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC0E1621))
+                            .padding(1.dp),
+                        tint = TgAccentSoft,
+                    )
+                }
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Title(video.title, size = 14)
+                    val timeHint = if (controller.duration > 0L) {
+                        "${formatDuration(controller.position)} / ${formatDuration(controller.duration)}"
+                    } else "现场视频 · 缓冲中…"
+                    Muted("${video.vol}  ·  $timeHint", color = Color(0xFFB7C7D8))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(TgAccentMuted)
+                        .clickable { controller.togglePlay() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (controller.buffering) {
+                        CircularProgressIndicator(Modifier.size(18.dp), color = TgAccentSoft, strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = if (controller.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (controller.playing) "暂停视频" else "播放视频",
+                            modifier = Modifier.size(22.dp),
+                            tint = TgAccentSoft,
+                        )
+                    }
+                }
+                Tool(Icons.Rounded.Close, "关闭视频", TgTextSecondary, 20, close)
+            }
+            if (controller.buffering && controller.duration == 0L) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                    color = TgAccentSoft,
+                    trackColor = Color.White.copy(alpha = 0.10f),
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { (controller.position.toFloat() / controller.duration.coerceAtLeast(1L)).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                    color = TgAccentSoft,
+                    trackColor = Color.White.copy(alpha = 0.10f),
+                )
+            }
+        }
+    }
+}
+
+/** Clean borderless surface rendered exclusively inside Android's system Picture-in-Picture window. */
+@Composable
+fun PiPVideoSurface(
+    video: LiveVideo,
+    controller: LiveVideoController,
+) {
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize().background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        val boxRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else 16f / 9f
+        val videoRatio = controller.aspectRatio
+        val fitModifier = if (boxRatio > videoRatio) {
+            Modifier.fillMaxHeight().aspectRatio(videoRatio, matchHeightConstraintsFirst = true)
+        } else {
+            Modifier.fillMaxWidth().aspectRatio(videoRatio, matchHeightConstraintsFirst = false)
+        }
+
+        var boundView by remember { mutableStateOf<TextureView?>(null) }
+        AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).also { tv ->
+                    tv.keepScreenOn = controller.playing
+                    boundView = tv
+                    controller.player.setVideoTextureView(tv)
+                }
+            },
+            update = { tv ->
+                tv.keepScreenOn = controller.playing
+                if (boundView !== tv) {
+                    boundView = tv
+                    controller.player.setVideoTextureView(tv)
+                }
+            },
+            modifier = fitModifier,
+        )
+        DisposableEffect(controller) {
+            onDispose {
+                boundView?.let { controller.player.clearVideoTextureView(it) }
+            }
+        }
+
+        if (!controller.firstFrame) {
+            Cover(video.coverKey, Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Color(0x66000000)))
+        }
+        if (controller.buffering) {
+            CircularProgressIndicator(Modifier.size(28.dp), color = TgAccentSoft, strokeWidth = 2.6.dp)
         }
     }
 }
@@ -690,7 +924,9 @@ fun LiveVideoDetailScreen(
 fun FullscreenLiveVideoOverlay(
     video: LiveVideo,
     controller: LiveVideoController,
+    pipSupported: Boolean,
     onExit: () -> Unit,
+    onEnterPip: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -714,8 +950,11 @@ fun FullscreenLiveVideoOverlay(
             video = video,
             controller = controller,
             fullscreen = true,
+            attachSurface = true,
+            pipSupported = pipSupported,
             modifier = Modifier.fillMaxSize(),
             onToggleFullscreen = onExit,
+            onEnterPip = onEnterPip,
         )
     }
 }
@@ -726,8 +965,10 @@ private fun LiveVideoSurface(
     controller: LiveVideoController,
     fullscreen: Boolean,
     attachSurface: Boolean = true,
+    pipSupported: Boolean = false,
     modifier: Modifier = Modifier,
     onToggleFullscreen: () -> Unit,
+    onEnterPip: (() -> Unit)? = null,
 ) {
     val videoHaze = rememberHazeState()
     var showHud by remember { mutableStateOf(true) }
@@ -757,7 +998,6 @@ private fun LiveVideoSurface(
             Modifier.fillMaxWidth().aspectRatio(videoRatio, matchHeightConstraintsFirst = false)
         }
 
-        // Video layer captured by Haze so the Glass HUD refracts live concert frames!
         Box(
             modifier = Modifier.fillMaxSize().hazeSource(videoHaze),
             contentAlignment = Alignment.Center,
@@ -794,12 +1034,10 @@ private fun LiveVideoSurface(
             }
         }
 
-        // Center loading spinner when HUD is hidden during rebuffering
         if (controller.buffering && !showHud && controller.error == null) {
             CircularProgressIndicator(Modifier.size(34.dp), color = TgAccentSoft, strokeWidth = 3.dp)
         }
 
-        // Error overlay
         controller.error?.let { errMsg ->
             Column(
                 modifier = Modifier
@@ -826,7 +1064,6 @@ private fun LiveVideoSurface(
             }
         }
 
-        // Animated Haze Liquid Glass HUD
         AnimatedVisibility(
             visible = (showHud || !controller.playing) && controller.error == null,
             enter = fadeIn(),
@@ -849,7 +1086,6 @@ private fun LiveVideoSurface(
                         vertical = if (fullscreen) 16.dp else 8.dp,
                     ),
             ) {
-                // Top HUD row
                 Row(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -873,6 +1109,16 @@ private fun LiveVideoSurface(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        if (pipSupported && onEnterPip != null) {
+                            GlassCircleButton(
+                                icon = Icons.Rounded.PictureInPictureAlt,
+                                label = "小窗播放",
+                                hazeState = videoHaze,
+                                buttonSize = 38.dp,
+                                iconSize = 19.dp,
+                                click = onEnterPip,
+                            )
+                        }
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
@@ -896,7 +1142,6 @@ private fun LiveVideoSurface(
                     }
                 }
 
-                // Center playback controls
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
@@ -938,7 +1183,6 @@ private fun LiveVideoSurface(
                     )
                 }
 
-                // Bottom Liquid Glass seek bar
                 val maxDur = controller.duration.toFloat().coerceAtLeast(1f)
                 val sliderVal = dragPos ?: controller.position.toFloat().coerceIn(0f, maxDur)
                 Row(
@@ -972,7 +1216,11 @@ private fun LiveVideoSurface(
                         },
                     )
                     Text(
-                        text = if (controller.duration > 0L) formatDuration(controller.duration) else "缓冲中",
+                        text = when {
+                            controller.duration > 0L -> formatDuration(controller.duration)
+                            controller.buffering -> "缓冲中"
+                            else -> "点击播放"
+                        },
                         color = Color(0xFFC5D2DF),
                         fontFamily = Mono,
                         fontSize = 11.5.sp,

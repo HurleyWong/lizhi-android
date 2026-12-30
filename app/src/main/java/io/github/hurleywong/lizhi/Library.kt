@@ -25,6 +25,7 @@ class Library(private val app: Application) {
     val catalog = parseCatalog(app.assets.open("catalog.tsv").bufferedReader().use { it.readLines() })
     private val catalogByUri = catalog.flatMap { it.tracks }.associateBy { it.uri }
     val favorites = MutableStateFlow(prefs.getStringSet("favorites", null)?.toSet().orEmpty())
+    val pipEnabled = MutableStateFlow(prefs.getBoolean("pip_enabled", true))
     val progress = MutableStateFlow<String?>(null)
     val durations = MutableStateFlow<Map<String, Long>>(emptyMap())
 
@@ -121,6 +122,11 @@ class Library(private val app: Application) {
 
     fun saveVideoPosition(id: String, ms: Long) {
         prefs.edit { putLong("video_pos_$id", ms.coerceAtLeast(0L)) }
+    }
+
+    fun setPipEnabled(enabled: Boolean) {
+        pipEnabled.value = enabled
+        prefs.edit { putBoolean("pip_enabled", enabled) }
     }
 
     fun play(t: Track, list: List<Track>) {
