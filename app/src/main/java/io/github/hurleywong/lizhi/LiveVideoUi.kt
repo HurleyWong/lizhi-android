@@ -54,6 +54,7 @@ import dev.chrisbanes.haze.glass.hazeGlass
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 private val videoSpeeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
 private val mirrorLabels = listOf("线路 1", "线路 2", "线路 3", "备用源")
@@ -61,24 +62,39 @@ private val mirrorLabels = listOf("线路 1", "线路 2", "线路 3", "备用源
 @OptIn(UnstableApi::class)
 class LiveVideoController(context: Context, private val lib: Library) {
     private val appContext = context.applicationContext
-    private val httpFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent("LizhiAndroid/${BuildConfig.VERSION_NAME}")
-        .setConnectTimeoutMs(12_000)
-        .setReadTimeoutMs(20_000)
-        .setAllowCrossProtocolRedirects(true)
-    private val hlsFactory = HlsMediaSource.Factory(httpFactory)
-        .setAllowChunklessPreparation(false)
+    private val httpFactory by lazy {
+        DefaultHttpDataSource.Factory()
+            .setUserAgent("LizhiAndroid/${BuildConfig.VERSION_NAME}")
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(20_000)
+            .setAllowCrossProtocolRedirects(true)
+    }
+    private val hlsFactory by lazy {
+        HlsMediaSource.Factory(httpFactory)
+            .setAllowChunklessPreparation(false)
+    }
 
-    val player: ExoPlayer = ExoPlayer.Builder(appContext)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build(),
-            true,
-        )
-        .setWakeMode(C.WAKE_MODE_NETWORK)
-        .build()
+    private var _player: ExoPlayer? = null
+    var hasPlayer by mutableStateOf(false)
+        private set
+
+    val player: ExoPlayer
+        get() = _player ?: ExoPlayer.Builder(appContext)
+            .setMediaSourceFactory(hlsFactory)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true,
+            )
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+            .also {
+                it.addListener(listener)
+                _player = it
+                hasPlayer = true
+            }
 
     var current by mutableStateOf<LiveVideo?>(null)
         private set
@@ -167,21 +183,19 @@ class LiveVideoController(context: Context, private val lib: Library) {
         }
     }
 
-    init {
-        player.addListener(listener)
-    }
-
     /**
-     * Bind a video for viewing without auto-playing.
+     * Bind a video for viewing without auto-playing or eagerly instantiating ExoPlayer.
      * If this exact video is already active/current, keep its state untouched.
      */
     fun select(video: LiveVideo) {
         if (released) return
         if (current?.id == video.id) return
         saveProgress()
-        player.playWhenReady = false
-        player.stop()
-        player.clearMediaItems()
+        _player?.let { p ->
+            p.playWhenReady = false
+            p.stop()
+            p.clearMediaItems()
+        }
         preparedForId = null
         current = video
         mirrors = liveVideoMirrors(video.url)
@@ -206,8 +220,11 @@ class LiveVideoController(context: Context, private val lib: Library) {
         position = startPos
         miniVisible = true
         lib.pausePlayback()
-        if (preparedForId == video.id && !fromStart && error == null && player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED) {
-            player.playWhenReady = true
+        val p = _player
+        if (p != null && preparedForId == video.id && !fromStart && error == null &&
+            p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED
+        ) {
+            p.playWhenReady = true
         } else {
             firstFrame = false
             prepareCurrent(resumePos = startPos, autoPlay = true)
@@ -225,12 +242,13 @@ class LiveVideoController(context: Context, private val lib: Library) {
             .setMimeType(MimeTypes.APPLICATION_M3U8)
             .build()
         val source = hlsFactory.createMediaSource(item)
-        player.stop()
-        player.clearMediaItems()
-        player.setMediaSource(source, resumePos.coerceAtLeast(0L))
-        player.setPlaybackSpeed(videoSpeeds[speedIndex])
-        player.playWhenReady = autoPlay
-        player.prepare()
+        val p = player
+        p.stop()
+        p.clearMediaItems()
+        p.setMediaSource(source, resumePos.coerceAtLeast(0L))
+        p.setPlaybackSpeed(videoSpeeds[speedIndex])
+        p.playWhenReady = autoPlay
+        p.prepare()
     }
 
     fun togglePlay() {
@@ -239,7 +257,7 @@ class LiveVideoController(context: Context, private val lib: Library) {
             retry()
             return
         }
-        if (player.playbackState == Player.STATE_ENDED) {
+        if (_player?.playbackState == Player.STATE_ENDED) {
             play(v, fromStart = true)
             return
         }
@@ -253,7 +271,7 @@ class LiveVideoController(context: Context, private val lib: Library) {
     fun pause() {
         if (released) return
         saveProgress()
-        player.playWhenReady = false
+        _player?.playWhenReady = false
         playing = false
         buffering = false
     }
@@ -261,9 +279,11 @@ class LiveVideoController(context: Context, private val lib: Library) {
     fun stopAndClear() {
         if (released) return
         saveProgress()
-        player.playWhenReady = false
-        player.stop()
-        player.clearMediaItems()
+        _player?.let { p ->
+            p.playWhenReady = false
+            p.stop()
+            p.clearMediaItems()
+        }
         preparedForId = null
         playing = false
         buffering = false
@@ -275,7 +295,7 @@ class LiveVideoController(context: Context, private val lib: Library) {
         if (released) return
         val clamped = if (duration > 0L) ms.coerceIn(0L, duration) else ms.coerceAtLeast(0L)
         position = clamped
-        if (preparedForId == current?.id) player.seekTo(clamped)
+        if (preparedForId == current?.id) _player?.seekTo(clamped)
         current?.let { lib.saveVideoPosition(it.id, clamped) }
     }
 
@@ -301,7 +321,7 @@ class LiveVideoController(context: Context, private val lib: Library) {
 
     fun cycleSpeed() {
         speedIndex = (speedIndex + 1) % videoSpeeds.size
-        player.setPlaybackSpeed(videoSpeeds[speedIndex])
+        _player?.setPlaybackSpeed(videoSpeeds[speedIndex])
     }
 
     fun speedLabel(): String {
@@ -313,11 +333,12 @@ class LiveVideoController(context: Context, private val lib: Library) {
 
     fun syncTick() {
         if (released) return
-        val state = player.playbackState
+        val p = _player ?: return
+        val state = p.playbackState
         if (preparedForId == current?.id && (state == Player.STATE_READY || state == Player.STATE_BUFFERING)) {
-            position = player.currentPosition.coerceAtLeast(0L)
-            buffered = player.bufferedPosition.coerceAtLeast(0L)
-            val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+            position = p.currentPosition.coerceAtLeast(0L)
+            buffered = p.bufferedPosition.coerceAtLeast(0L)
+            val dur = p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
             if (dur > 0L) duration = dur
         }
     }
@@ -325,8 +346,9 @@ class LiveVideoController(context: Context, private val lib: Library) {
     fun saveProgress() {
         if (released) return
         val v = current ?: return
-        val pos = if (preparedForId == v.id && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)) {
-            player.currentPosition.coerceAtLeast(0L)
+        val p = _player
+        val pos = if (p != null && preparedForId == v.id && (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING)) {
+            p.currentPosition.coerceAtLeast(0L)
         } else position
         if (pos > 0L) lib.saveVideoPosition(v.id, pos)
     }
@@ -335,8 +357,12 @@ class LiveVideoController(context: Context, private val lib: Library) {
         if (released) return
         saveProgress()
         released = true
-        player.removeListener(listener)
-        player.release()
+        _player?.let { p ->
+            p.removeListener(listener)
+            p.release()
+        }
+        _player = null
+        hasPlayer = false
     }
 }
 
@@ -349,6 +375,9 @@ fun rememberLiveVideoController(lib: Library): LiveVideoController {
     LaunchedEffect(controller) {
         var ticks = 0
         while (true) {
+            if (!controller.playing && !controller.buffering) {
+                snapshotFlow { controller.playing || controller.buffering }.first { it }
+            }
             delay(500)
             controller.syncTick()
             if (controller.playing && ++ticks % 10 == 0) controller.saveProgress()
@@ -398,10 +427,6 @@ fun LiveVideoList(
         itemsIndexed(liveVideos, key = { _, v -> v.id }) { _, v ->
             val isActive = selectedId == v.id
             val isPlayingThis = controller.current?.id == v.id && controller.isActive
-            val savedPos = remember(v.id, controller.current?.id, controller.position) {
-                if (controller.current?.id == v.id && controller.position > 0L) controller.position
-                else lib.videoPosition(v.id)
-            }
 
             Row(
                 modifier = Modifier
@@ -476,17 +501,11 @@ fun LiveVideoList(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val statusText = when {
-                        isPlayingThis -> "正在播放 · ${controller.mirrorLabel()}"
-                        savedPos > 10_000L -> "上次观看到 ${formatDuration(savedPos)}"
-                        else -> "HLS 完整现场录像"
-                    }
-                    Text(
-                        text = statusText,
-                        color = if (isPlayingThis) TgAccentSoft else TgTextTertiary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    LiveVideoStatusText(
+                        video = v,
+                        controller = controller,
+                        isPlayingThis = isPlayingThis,
+                        lib = lib,
                     )
                 }
             }
@@ -547,16 +566,17 @@ fun LiveVideoDetailScreen(
             contentPadding = PaddingValues(bottom = bottomPadding),
         ) {
             item(key = "video_stage") {
+                val stageBrush = remember(tone) {
+                    Brush.verticalGradient(
+                        0f to lerp(TgCanvas, tone, 0.30f),
+                        0.7f to lerp(TgCanvas, tone, 0.08f),
+                        1f to TgCanvas,
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to lerp(TgCanvas, tone, 0.30f),
-                                0.7f to lerp(TgCanvas, tone, 0.08f),
-                                1f to TgCanvas,
-                            )
-                        )
+                        .background(stageBrush)
                         .padding(top = topInset + 66.dp, start = 14.dp, end = 14.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
@@ -771,6 +791,29 @@ fun LiveVideoDetailScreen(
     }
 }
 
+@Composable
+private fun LiveVideoStatusText(
+    video: LiveVideo,
+    controller: LiveVideoController,
+    isPlayingThis: Boolean,
+    lib: Library,
+) {
+    val statusText = if (isPlayingThis) {
+        "正在播放 · ${controller.mirrorLabel()}"
+    } else {
+        val savedPos = if (controller.current?.id == video.id && controller.position > 0L) controller.position
+        else remember(video.id, controller.current?.id) { lib.videoPosition(video.id) }
+        if (savedPos > 10_000L) "上次观看到 ${formatDuration(savedPos)}" else "HLS 完整现场录像"
+    }
+    Text(
+        text = statusText,
+        color = if (isPlayingThis) TgAccentSoft else TgTextTertiary,
+        fontSize = 12.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
 /** Floating Liquid Glass Mini Video Bar shown when a concert video continues playing while browsing other tabs. */
 @Composable
 fun MiniVideoPlayer(
@@ -781,6 +824,9 @@ fun MiniVideoPlayer(
     close: () -> Unit,
 ) {
     val tone = tintFor(video.coverKey)
+    val tintBrush = remember(tone) {
+        Brush.horizontalGradient(listOf(tone.copy(alpha = 0.24f), Color.Transparent))
+    }
     Box(
         modifier = Modifier
             .widthIn(max = 520.dp)
@@ -791,7 +837,7 @@ fun MiniVideoPlayer(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(MiniPlayerShape)
-                .background(Brush.horizontalGradient(listOf(tone.copy(alpha = 0.24f), Color.Transparent)))
+                .background(tintBrush)
                 .clickable(onClick = open),
         ) {
             Row(
@@ -824,10 +870,7 @@ fun MiniVideoPlayer(
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
                     Title(video.title, size = 14)
-                    val timeHint = if (controller.duration > 0L) {
-                        "${formatDuration(controller.position)} / ${formatDuration(controller.duration)}"
-                    } else "现场视频 · 缓冲中…"
-                    Muted("${video.vol}  ·  $timeHint", color = Color(0xFFB7C7D8))
+                    MiniVideoSubtitle(video, controller)
                 }
                 Box(
                     modifier = Modifier
@@ -850,14 +893,27 @@ fun MiniVideoPlayer(
                 }
                 Tool(Icons.Rounded.Close, "关闭视频", TgTextSecondary, 20, close)
             }
-            TelegramMiniProgressBar(
-                positionMs = controller.position,
-                bufferedMs = controller.buffered,
-                durationMs = controller.duration,
-                buffering = controller.buffering,
-            )
+            MiniVideoProgressLine(controller)
         }
     }
+}
+
+@Composable
+private fun MiniVideoSubtitle(video: LiveVideo, controller: LiveVideoController) {
+    val timeHint = if (controller.duration > 0L) {
+        "${formatDuration(controller.position)} / ${formatDuration(controller.duration)}"
+    } else "现场视频 · 缓冲中…"
+    Muted("${video.vol}  ·  $timeHint", color = Color(0xFFB7C7D8))
+}
+
+@Composable
+private fun MiniVideoProgressLine(controller: LiveVideoController) {
+    TelegramMiniProgressBar(
+        positionMs = controller.position,
+        bufferedMs = controller.buffered,
+        durationMs = controller.duration,
+        buffering = controller.buffering,
+    )
 }
 
 /** Clean borderless surface rendered exclusively inside Android's system Picture-in-Picture window. */
@@ -964,10 +1020,10 @@ private fun LiveVideoSurface(
 ) {
     val videoHaze = rememberHazeState()
     var showHud by remember { mutableStateOf(true) }
-    var dragPosMs by remember(video.id) { mutableStateOf<Long?>(null) }
+    var scrubbing by remember(video.id) { mutableStateOf(false) }
 
-    LaunchedEffect(showHud, controller.playing, dragPosMs) {
-        if (showHud && controller.playing && dragPosMs == null) {
+    LaunchedEffect(showHud, controller.playing, scrubbing) {
+        if (showHud && controller.playing && !scrubbing) {
             delay(4000)
             showHud = false
         }
@@ -994,7 +1050,7 @@ private fun LiveVideoSurface(
             modifier = Modifier.fillMaxSize().hazeSource(videoHaze),
             contentAlignment = Alignment.Center,
         ) {
-            if (attachSurface) {
+            if (attachSurface && controller.hasPlayer) {
                 var boundView by remember { mutableStateOf<TextureView?>(null) }
                 AndroidView(
                     factory = { ctx ->
@@ -1020,7 +1076,7 @@ private fun LiveVideoSurface(
                 }
             }
 
-            if (!controller.firstFrame || !attachSurface) {
+            if (!controller.firstFrame || !attachSurface || !controller.hasPlayer) {
                 Cover(video.coverKey, Modifier.fillMaxSize())
                 Box(Modifier.fillMaxSize().background(Color(0x990E1621)))
             }
@@ -1175,53 +1231,77 @@ private fun LiveVideoSurface(
                     )
                 }
 
-                val displayPosMs = dragPosMs ?: controller.position
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .hazeGlass(input = HazeInput.Sources(videoHaze), style = GlassVideoBarStyle)
-                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = formatDuration(displayPosMs),
-                        color = TgTextPrimary,
-                        fontFamily = Mono,
-                        fontSize = 11.5.sp,
-                    )
-                    TelegramSeekBar(
-                        positionMs = controller.position,
-                        bufferedMs = controller.buffered,
-                        durationMs = controller.duration,
-                        buffering = controller.buffering,
-                        variant = TelegramSeekBarVariant.VIDEO,
-                        onSeek = { controller.seekTo(it) },
-                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                        showDragBubble = true,
-                        formatBubble = ::formatDuration,
-                        onDraggingValueChange = { dragPosMs = it },
-                    )
-                    Text(
-                        text = when {
-                            controller.duration > 0L -> formatDuration(controller.duration)
-                            controller.buffering -> "缓冲中"
-                            else -> "点击播放"
-                        },
-                        color = Color(0xFFC5D2DF),
-                        fontFamily = Mono,
-                        fontSize = 11.5.sp,
-                    )
-                    IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                            contentDescription = if (fullscreen) "退出全屏" else "全屏播放",
-                            modifier = Modifier.size(21.dp),
-                            tint = Color.White,
-                        )
-                    }
-                }
+                LiveVideoBottomBar(
+                    videoId = video.id,
+                    controller = controller,
+                    videoHaze = videoHaze,
+                    fullscreen = fullscreen,
+                    onToggleFullscreen = onToggleFullscreen,
+                    onScrubbingChanged = { scrubbing = it },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun LiveVideoBottomBar(
+    videoId: String,
+    controller: LiveVideoController,
+    videoHaze: HazeState,
+    fullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
+    onScrubbingChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var dragPosMs by remember(videoId) { mutableStateOf<Long?>(null) }
+    val displayPosMs = dragPosMs ?: controller.position
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .hazeGlass(input = HazeInput.Sources(videoHaze), style = GlassVideoBarStyle)
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = formatDuration(displayPosMs),
+            color = TgTextPrimary,
+            fontFamily = Mono,
+            fontSize = 11.5.sp,
+        )
+        TelegramSeekBar(
+            positionMs = controller.position,
+            bufferedMs = controller.buffered,
+            durationMs = controller.duration,
+            buffering = controller.buffering,
+            variant = TelegramSeekBarVariant.VIDEO,
+            onSeek = { controller.seekTo(it) },
+            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+            showDragBubble = true,
+            formatBubble = ::formatDuration,
+            onDraggingValueChange = {
+                dragPosMs = it
+                onScrubbingChanged(it != null)
+            },
+        )
+        Text(
+            text = when {
+                controller.duration > 0L -> formatDuration(controller.duration)
+                controller.buffering -> "缓冲中"
+                else -> "点击播放"
+            },
+            color = Color(0xFFC5D2DF),
+            fontFamily = Mono,
+            fontSize = 11.5.sp,
+        )
+        IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(36.dp)) {
+            Icon(
+                imageVector = if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                contentDescription = if (fullscreen) "退出全屏" else "全屏播放",
+                modifier = Modifier.size(21.dp),
+                tint = Color.White,
+            )
         }
     }
 }

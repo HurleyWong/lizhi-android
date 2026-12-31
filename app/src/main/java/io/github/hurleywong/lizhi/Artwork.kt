@@ -29,13 +29,37 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Assets are keyed by their original PNG digest. Shared artwork is decoded once. */
+/**
+ * Bundled album artwork loader & memory-optimized cache:
+ * - Decodes opaque JPEG covers in RGB_565 (50% less decoded RAM vs ARGB_8888, ~500 KB per 500×500 cover)
+ * - Parallel IO decoding without global lock serialization for rapid cold-start rendering
+ * - 12 MB LruCache holds all 23 album & live covers simultaneously with zero eviction churn
+ */
 object Artwork {
-    private val cache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
     private val tintCache = ConcurrentHashMap<String, Color>()
+    private val catalogLock = Any()
+    @Volatile
     private var catalog: Map<String, String>? = null
+
+    private fun index(context: Context): Map<String, String> =
+        catalog ?: synchronized(catalogLock) {
+            catalog ?: context.assets.open("covers.tsv").bufferedReader().useLines { lines ->
+                lines.associate { line ->
+                    val (name, hash) = line.split('\t')
+                    name to hash
+                }
+            }.also { catalog = it }
+        }
+
+    private fun decodeRgb565(context: Context, assetPath: String): Bitmap? = runCatching {
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        context.assets.open(assetPath).use { BitmapFactory.decodeStream(it, null, opts) }
+    }.getOrNull()
 
     fun peek(album: String): Bitmap? {
         val key = catalog?.get(album) ?: when (album) {
@@ -51,27 +75,18 @@ object Artwork {
         tintCache[album] = color
     }
 
-    @Synchronized
     fun bitmap(context: Context, album: String): Bitmap? {
-        val index = catalog ?: context.assets.open("covers.tsv").bufferedReader().useLines { lines ->
-            lines.associate { line ->
-                val (name, hash) = line.split('\t')
-                name to hash
-            }
-        }.also { catalog = it }
-        val id = index[album]
+        val id = index(context)[album]
         if (id != null) {
-            return cache.get(id) ?: context.assets.open("covers/$id.png").use {
-                BitmapFactory.decodeStream(it)
-            }?.also { cache.put(id, it) }
+            cache.get(id)?.let { return it }
+            return decodeRgb565(context, "covers/$id.jpg")?.also { cache.put(id, it) }
         }
         val extra = when (album) {
             "洗心革面" -> "live/xxgm.jpg"
             else -> return null
         }
-        return cache.get(extra) ?: runCatching {
-            context.assets.open(extra).use { BitmapFactory.decodeStream(it) }
-        }.getOrNull()?.also { cache.put(extra, it) }
+        cache.get(extra)?.let { return it }
+        return decodeRgb565(context, extra)?.also { cache.put(extra, it) }
     }
 }
 
@@ -88,8 +103,9 @@ fun Cover(title: String, modifier: Modifier = Modifier) {
     }
     val bitmap = cached ?: loaded?.takeIf { it.first == title }?.second
     if (bitmap != null) {
+        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
         Image(
-            bitmap = bitmap.asImageBitmap(),
+            bitmap = imageBitmap,
             contentDescription = "《$title》封面",
             modifier = modifier,
             contentScale = ContentScale.Crop,
@@ -113,11 +129,19 @@ fun BlurredArtworkBackdrop(title: String, modifier: Modifier = Modifier) {
         value = title to (hit ?: withContext(Dispatchers.IO) { Artwork.bitmap(context, title) })
     }
     val tone = tintFor(title)
+    val scrimBrush = remember(tone) {
+        Brush.verticalGradient(
+            0f to lerp(TgCanvas, tone, 0.28f).copy(alpha = 0.55f),
+            0.45f to TgCanvas.copy(alpha = 0.72f),
+            1f to TgCanvas.copy(alpha = 0.96f),
+        )
+    }
     Box(modifier.background(TgCanvas)) {
         val bitmap = cached ?: loaded?.takeIf { it.first == title }?.second
         if (bitmap != null) {
+            val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = imageBitmap,
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()
@@ -125,17 +149,7 @@ fun BlurredArtworkBackdrop(title: String, modifier: Modifier = Modifier) {
                 contentScale = ContentScale.Crop,
             )
         }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to lerp(TgCanvas, tone, 0.28f).copy(alpha = 0.55f),
-                        0.45f to TgCanvas.copy(alpha = 0.72f),
-                        1f to TgCanvas.copy(alpha = 0.96f),
-                    )
-                )
-        )
+        Box(Modifier.fillMaxSize().background(scrimBrush))
     }
 }
 

@@ -54,16 +54,17 @@ fun AlbumDetail(
             contentPadding = PaddingValues(bottom = bottomPadding),
         ) {
             item(key = "hero") {
+                val heroBrush = remember(tone) {
+                    Brush.verticalGradient(
+                        0f to lerp(TgCanvas, tone, 0.36f),
+                        0.72f to lerp(TgCanvas, tone, 0.10f),
+                        1f to TgCanvas,
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to lerp(TgCanvas, tone, 0.36f),
-                                0.72f to lerp(TgCanvas, tone, 0.10f),
-                                1f to TgCanvas,
-                            )
-                        )
+                        .background(heroBrush)
                         .padding(top = topInset + 68.dp, start = 18.dp, end = 18.dp, bottom = 18.dp),
                 ) {
                     Row(
@@ -369,11 +370,10 @@ fun MiniPlayer(
     queue: () -> Unit,
 ) {
     val lib = LocalLibrary.current
-    val position by lib.position.collectAsState()
-    val buffered by lib.buffered.collectAsState()
-    val duration by lib.duration.collectAsState()
-    val buffering by lib.buffering.collectAsState()
     val tone = tintFor(t.album)
+    val tintBrush = remember(tone) {
+        Brush.horizontalGradient(listOf(tone.copy(alpha = 0.22f), Color.Transparent))
+    }
 
     Box(
         modifier = Modifier
@@ -385,11 +385,7 @@ fun MiniPlayer(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(MiniPlayerShape)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(tone.copy(alpha = 0.22f), Color.Transparent)
-                    )
-                )
+                .background(tintBrush)
                 .clickable(onClick = open),
         ) {
             Row(
@@ -416,14 +412,23 @@ fun MiniPlayer(
                 Tool(Icons.Rounded.SkipNext, "下一首", TgTextPrimary, 24) { lib.command("next") }
                 Tool(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列", TgTextSecondary, 21, queue)
             }
-            TelegramMiniProgressBar(
-                positionMs = position,
-                bufferedMs = buffered,
-                durationMs = duration,
-                buffering = buffering,
-            )
+            MiniAudioProgressBar(lib)
         }
     }
+}
+
+@Composable
+private fun MiniAudioProgressBar(lib: Library) {
+    val position by lib.position.collectAsState()
+    val buffered by lib.buffered.collectAsState()
+    val duration by lib.duration.collectAsState()
+    val buffering by lib.buffering.collectAsState()
+    TelegramMiniProgressBar(
+        positionMs = position,
+        bufferedMs = buffered,
+        durationMs = duration,
+        buffering = buffering,
+    )
 }
 
 @Composable
@@ -470,11 +475,17 @@ fun NowPlaying(
     val mode by lib.mode.collectAsState()
     val playing by lib.playing.collectAsState()
     val buffering by lib.buffering.collectAsState()
-    val position by lib.position.collectAsState()
-    val duration by lib.duration.collectAsState()
     val vinylStyle by lib.vinylStyle.collectAsState()
+    // Collect position/duration as State without reading .value here so 500ms ticks never recompose NowPlaying
+    val positionState = lib.position.collectAsState()
+    val durationState = lib.duration.collectAsState()
+    val progressFractionState = remember(positionState, durationState) {
+        derivedStateOf {
+            val dur = durationState.value
+            if (dur > 0L) (positionState.value.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+        }
+    }
     val playerHaze = rememberHazeState()
-    val progressFraction = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
 
     BoxWithConstraints(Modifier.fillMaxSize().background(TgCanvas)) {
         BlurredArtworkBackdrop(t.album, Modifier.fillMaxSize().hazeSource(playerHaze))
@@ -524,7 +535,7 @@ fun NowPlaying(
                 albumTitle = t.album,
                 trackKey = t.key,
                 playing = playing,
-                progressFraction = progressFraction,
+                progressFractionState = progressFractionState,
                 style = vinylStyle,
                 modifier = Modifier
                     .padding(vertical = 10.dp)

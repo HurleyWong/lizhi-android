@@ -37,6 +37,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
@@ -908,6 +912,18 @@ private fun SearchCapsule(
     close: () -> Unit,
     hazeState: HazeState,
 ) {
+    val fieldState = rememberTextFieldState(initialText = query)
+    val latestEdit by rememberUpdatedState(edit)
+    LaunchedEffect(fieldState) {
+        snapshotFlow { fieldState.text.toString() }.collect { text ->
+            latestEdit(text)
+        }
+    }
+    LaunchedEffect(query) {
+        if (fieldState.text.toString() != query) {
+            fieldState.setTextAndPlaceCursorAtEnd(query)
+        }
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -930,19 +946,18 @@ private fun SearchCapsule(
                 Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = TgTextSecondary)
                 Spacer(Modifier.width(8.dp))
                 BasicTextField(
-                    value = query,
-                    onValueChange = edit,
+                    state = fieldState,
                     modifier = Modifier.weight(1f),
                     textStyle = TextStyle(TgTextPrimary, 15.sp),
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     cursorBrush = SolidColor(TgAccentSoft),
-                    decorationBox = { inner ->
-                        if (query.isEmpty()) Muted("搜索歌曲或专辑")
+                    decorator = { inner ->
+                        if (fieldState.text.isEmpty()) Muted("搜索歌曲或专辑")
                         inner()
                     },
                 )
-                if (query.isNotEmpty()) {
-                    Tool(Icons.Rounded.Close, "清空", TgTextSecondary, 18) { edit("") }
+                if (fieldState.text.isNotEmpty()) {
+                    Tool(Icons.Rounded.Close, "清空", TgTextSecondary, 18) { fieldState.clearText() }
                 }
             }
         }

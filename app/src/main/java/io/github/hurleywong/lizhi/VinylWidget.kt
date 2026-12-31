@@ -196,19 +196,36 @@ object VinylWidgetUpdater {
         val overlay: Bitmap,
     )
 
-    private fun renderSharedAssets(s: WidgetSnapshot): SharedBitmaps {
-        // Deduplicated by RemoteViews.BitmapCache (~670 KB total for crisp 300×300 retina disc + 280×280 overlay)
-        val disc = VinylWidgetRenderer.renderDisc(
-            sizePx = 300,
-            albumCover = s.cover,
-            style = s.style,
-        )
-        val overlay = VinylWidgetRenderer.renderTurntableOverlay(
-            sizePx = 280,
-            style = s.style,
-            playing = s.playing,
-        )
-        return SharedBitmaps(disc, overlay)
+    private val renderLock = Any()
+    private var cachedDiscKey: Pair<String, VinylStyle>? = null
+    private var cachedDiscBitmap: Bitmap? = null
+    private var cachedOverlayKey: Pair<VinylStyle, Boolean>? = null
+    private var cachedOverlayBitmap: Bitmap? = null
+
+    private fun renderSharedAssets(s: WidgetSnapshot): SharedBitmaps = synchronized(renderLock) {
+        // Reuse already-rendered bitmaps when album/style/playing haven't changed (e.g. Favorite or same-album skip)
+        val discKey = s.album to s.style
+        val disc = cachedDiscBitmap?.takeIf { !it.isRecycled && cachedDiscKey == discKey }
+            ?: VinylWidgetRenderer.renderDisc(
+                sizePx = 300,
+                albumCover = s.cover,
+                style = s.style,
+            ).also {
+                cachedDiscKey = discKey
+                cachedDiscBitmap = it
+            }
+
+        val overlayKey = s.style to s.playing
+        val overlay = cachedOverlayBitmap?.takeIf { !it.isRecycled && cachedOverlayKey == overlayKey }
+            ?: VinylWidgetRenderer.renderTurntableOverlay(
+                sizePx = 280,
+                style = s.style,
+                playing = s.playing,
+            ).also {
+                cachedOverlayKey = overlayKey
+                cachedOverlayBitmap = it
+            }
+        SharedBitmaps(disc, overlay)
     }
 
     private fun readSnapshot(context: Context): WidgetSnapshot {

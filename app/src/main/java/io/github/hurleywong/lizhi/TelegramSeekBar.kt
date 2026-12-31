@@ -39,15 +39,32 @@ enum class TelegramSeekBarVariant {
     VIDEO,
 }
 
+private val StaticZeroPhase: State<Float> = mutableFloatStateOf(0f)
+
+/** Mounts an infinite shimmer transition ONLY when actively buffering with unknown duration (0 idle wakeups). */
+@Composable
+private fun rememberShimmerPhase(active: Boolean, durationMillis: Int): State<Float> {
+    if (!active) return StaticZeroPhase
+    val transition = rememberInfiniteTransition(label = "tg_seek_shimmer")
+    return transition.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = durationMillis, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "tg_shimmer_phase",
+    )
+}
+
 /**
  * Custom Canvas SeekBar modeled directly after Telegram Android's open-source
  * `org.telegram.ui.Components.SeekBarView` & `VideoPlayerSeekBar`:
  * - Slim 3dp rounded capsule track that subtly thickens while scrubbing
  * - 3-layer stack: background rail, animated buffered cache bar, active progress fill
- * - Traveling shimmer while buffering with unknown duration
+ * - On-demand traveling shimmer while buffering with unknown duration (0 idle frame callbacks)
  * - 6dp -> 8.5dp animated circular thumb + 16dp soft radial press halo (`hoverDrawable`)
- * - Generous touch target supporting both instant tap-to-seek and smooth drag-to-seek
- * - Optional floating dark-glass timestamp preview pill above the thumb while dragging
+ * - All animated values read strictly inside Canvas draw phase to minimize recomposition
  */
 @Composable
 fun TelegramSeekBar(
@@ -78,18 +95,18 @@ fun TelegramSeekBar(
         (bufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
-    // Smooth thumb & buffered animations matching Telegram's AnimatedFloat / bufferedAnimationValue
-    val animatedProgress by animateFloatAsState(
+    // Deferred State<*> reads inside Canvas draw phase
+    val animatedProgressState = animateFloatAsState(
         targetValue = targetProgress,
         animationSpec = if (pressed) snap() else tween(durationMillis = 120, easing = FastOutSlowInEasing),
         label = "tg_seek_progress",
     )
-    val animatedBuffered by animateFloatAsState(
+    val animatedBufferedState = animateFloatAsState(
         targetValue = targetBuffered,
         animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
         label = "tg_seek_buffered",
     )
-    val thumbRadiusDp by animateDpAsState(
+    val thumbRadiusState = animateDpAsState(
         targetValue = when {
             !enabled -> 0.dp
             pressed -> 8.5.dp
@@ -98,12 +115,12 @@ fun TelegramSeekBar(
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
         label = "tg_thumb_radius",
     )
-    val haloProgress by animateFloatAsState(
+    val haloProgressState = animateFloatAsState(
         targetValue = if (pressed && enabled) 1f else 0f,
         animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
         label = "tg_thumb_halo",
     )
-    val trackHeightDp by animateDpAsState(
+    val trackHeightState = animateDpAsState(
         targetValue = when {
             pressed && enabled -> 4.5.dp
             variant == TelegramSeekBarVariant.VIDEO -> 3.5.dp
@@ -112,18 +129,8 @@ fun TelegramSeekBar(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
         label = "tg_track_height",
     )
-
-    // Subtle traveling shimmer while stream metadata/duration is still buffering
-    val shimmerTransition = rememberInfiniteTransition(label = "tg_seek_shimmer")
-    val shimmerPhase by shimmerTransition.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1250, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "tg_shimmer_phase",
-    )
+    val shimmerActive = buffering && !enabled
+    val shimmerPhaseState = rememberShimmerPhase(active = shimmerActive, durationMillis = 1250)
 
     val bgTrackColor = when (variant) {
         TelegramSeekBarVariant.AUDIO -> Color.White.copy(alpha = 0.16f)
@@ -133,14 +140,13 @@ fun TelegramSeekBar(
         TelegramSeekBarVariant.AUDIO -> TgAccentSoft.copy(alpha = 0.32f)
         TelegramSeekBarVariant.VIDEO -> Color.White.copy(alpha = 0.44f)
     }
-    val activeStartColor = when (variant) {
-        TelegramSeekBarVariant.AUDIO -> TgAccent
-        TelegramSeekBarVariant.VIDEO -> Color(0xFFEAF3FF)
+    val activeColors = remember(variant) {
+        when (variant) {
+            TelegramSeekBarVariant.AUDIO -> listOf(TgAccent, TgAccentSoft)
+            TelegramSeekBarVariant.VIDEO -> listOf(Color(0xFFEAF3FF), Color.White)
+        }
     }
-    val activeEndColor = when (variant) {
-        TelegramSeekBarVariant.AUDIO -> TgAccentSoft
-        TelegramSeekBarVariant.VIDEO -> Color.White
-    }
+    val activeEndColor = activeColors[1]
     val thumbColor = when (variant) {
         TelegramSeekBarVariant.AUDIO -> TgAccentSoft
         TelegramSeekBarVariant.VIDEO -> Color.White
@@ -222,17 +228,20 @@ fun TelegramSeekBar(
             val right = (size.width - padPx).coerceAtLeast(left + 1f)
             val trackW = right - left
             val centerY = size.height / 2f
-            val trackH = trackHeightDp.toPx()
+            val trackH = trackHeightState.value.toPx()
             val top = centerY - trackH / 2f
             val radius = CornerRadius(trackH / 2f, trackH / 2f)
+            val animatedProgress = animatedProgressState.value
+            val animatedBuffered = animatedBufferedState.value
 
             // Video variant subtle outer dark contrast stroke (matches VideoPlayerSeekBar strokePaint)
             if (variant == TelegramSeekBarVariant.VIDEO) {
+                val pad = 0.8.dp.toPx()
                 drawRoundRect(
                     color = Color.Black.copy(alpha = 0.28f),
-                    topLeft = Offset(left - 0.8.dp.toPx(), top - 0.8.dp.toPx()),
-                    size = Size(trackW + 1.6.dp.toPx(), trackH + 1.6.dp.toPx()),
-                    cornerRadius = CornerRadius(trackH / 2f + 0.8.dp.toPx()),
+                    topLeft = Offset(left - pad, top - pad),
+                    size = Size(trackW + pad * 2f, trackH + pad * 2f),
+                    cornerRadius = CornerRadius(trackH / 2f + pad),
                 )
             }
 
@@ -245,9 +254,9 @@ fun TelegramSeekBar(
             )
 
             // 2. Buffered cache progress rail (or indeterminate shimmer while loading metadata)
-            if (buffering && !enabled) {
+            if (shimmerActive) {
                 val shimmerW = trackW * 0.34f
-                val sStart = left + (shimmerPhase * trackW) - shimmerW / 2f
+                val sStart = left + (shimmerPhaseState.value * trackW) - shimmerW / 2f
                 val cLeft = sStart.coerceIn(left, right)
                 val cRight = (sStart + shimmerW).coerceIn(left, right)
                 if (cRight > cLeft) {
@@ -280,7 +289,7 @@ fun TelegramSeekBar(
                 val activeW = (thumbX - left).coerceAtLeast(trackH)
                 drawRoundRect(
                     brush = Brush.horizontalGradient(
-                        listOf(activeStartColor, activeEndColor),
+                        activeColors,
                         startX = left,
                         endX = left + activeW,
                     ),
@@ -291,8 +300,9 @@ fun TelegramSeekBar(
             }
 
             // 4. Telegram press halo (hoverDrawable, 16dp radius) & crisp circular thumb (6dp -> 8.5dp)
-            val thumbR = thumbRadiusDp.toPx()
+            val thumbR = thumbRadiusState.value.toPx()
             if (thumbR > 0.5f) {
+                val haloProgress = haloProgressState.value
                 if (haloProgress > 0.01f) {
                     drawCircle(
                         color = haloColor.copy(alpha = haloColor.alpha * haloProgress),
@@ -300,7 +310,6 @@ fun TelegramSeekBar(
                         center = Offset(thumbX, centerY),
                     )
                 }
-                // Subtle soft drop shadow behind thumb
                 drawCircle(
                     color = Color.Black.copy(alpha = if (variant == TelegramSeekBarVariant.VIDEO) 0.38f else 0.30f),
                     radius = thumbR + 1.4.dp.toPx(),
@@ -311,7 +320,6 @@ fun TelegramSeekBar(
                     radius = thumbR,
                     center = Offset(thumbX, centerY),
                 )
-                // Inner subtle highlight glint on Audio accent thumb
                 if (variant == TelegramSeekBarVariant.AUDIO) {
                     drawCircle(
                         color = Color.White.copy(alpha = 0.85f),
@@ -325,16 +333,17 @@ fun TelegramSeekBar(
         // 5. Floating Telegram-style timestamp bubble above thumb while dragging
         val activeFrac = dragFraction
         if (showDragBubble && enabled) {
-            val bubbleW = 58.dp
-            val bubbleWPx = with(density) { bubbleW.toPx() }
-            val thumbX = padPx + usableWidthPx * (activeFrac ?: animatedProgress)
-            val offsetX = (thumbX - totalWidthPx / 2f).coerceIn(
-                -(totalWidthPx - bubbleWPx) / 2f,
-                (totalWidthPx - bubbleWPx) / 2f,
-            )
-            val offsetY = with(density) { (-34).dp.toPx() }
+            val bubbleWPx = with(density) { 58.dp.toPx() }
+            val offsetY = with(density) { (-34).dp.toPx().roundToInt() }
             Box(
-                modifier = Modifier.offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) },
+                modifier = Modifier.offset {
+                    val thumbX = padPx + usableWidthPx * (activeFrac ?: animatedProgressState.value)
+                    val offsetX = (thumbX - totalWidthPx / 2f).coerceIn(
+                        -(totalWidthPx - bubbleWPx) / 2f,
+                        (totalWidthPx - bubbleWPx) / 2f,
+                    )
+                    IntOffset(offsetX.roundToInt(), offsetY)
+                },
             ) {
                 AnimatedVisibility(
                     visible = pressed && activeFrac != null,
@@ -350,7 +359,7 @@ fun TelegramSeekBar(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = formatBubble(((activeFrac ?: animatedProgress) * durationMs).toLong()),
+                            text = formatBubble(((activeFrac ?: 0f) * durationMs).toLong()),
                             color = TgTextPrimary,
                             fontFamily = Mono,
                             fontSize = 11.sp,
@@ -363,9 +372,13 @@ fun TelegramSeekBar(
     }
 }
 
+private val MiniActiveColors = listOf(TgAccent, TgAccentSoft)
+private val MiniTrackBg = Color.White.copy(alpha = 0.10f)
+private val MiniBufferedColor = TgAccentSoft.copy(alpha = 0.28f)
+
 /**
  * Slim Telegram-styled bottom edge progress line for floating MiniPlayer & MiniVideoPlayer bars,
- * displaying buffered cache rail + active gradient progress + loading shimmer.
+ * with on-demand shimmer (0 idle Choreographer wakeups) and draw-phase state reads.
  */
 @Composable
 fun TelegramMiniProgressBar(
@@ -380,30 +393,26 @@ fun TelegramMiniProgressBar(
     val targetProgress = if (enabled) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     val targetBuffered = if (enabled) (bufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
-    val progress by animateFloatAsState(
+    val progressState = animateFloatAsState(
         targetValue = targetProgress,
         animationSpec = tween(150, easing = FastOutSlowInEasing),
         label = "tg_mini_progress",
     )
-    val buffered by animateFloatAsState(
+    val bufferedState = animateFloatAsState(
         targetValue = targetBuffered,
         animationSpec = tween(200, easing = FastOutSlowInEasing),
         label = "tg_mini_buffered",
     )
-    val shimmer = rememberInfiniteTransition(label = "tg_mini_shimmer")
-    val phase by shimmer.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing)),
-        label = "tg_mini_phase",
-    )
+    val shimmerActive = buffering && !enabled
+    val phaseState = rememberShimmerPhase(active = shimmerActive, durationMillis = 1200)
 
     Canvas(modifier = modifier.fillMaxWidth().height(height)) {
         val h = size.height
         val w = size.width
         val r = CornerRadius(h / 2f, h / 2f)
-        drawRoundRect(Color.White.copy(alpha = 0.10f), cornerRadius = r)
-        if (buffering && !enabled) {
+        drawRoundRect(MiniTrackBg, cornerRadius = r)
+        if (shimmerActive) {
+            val phase = phaseState.value
             val sw = w * 0.36f
             val sLeft = (phase * w - sw / 2f).coerceIn(0f, w)
             val sRight = (phase * w + sw / 2f).coerceIn(0f, w)
@@ -422,17 +431,20 @@ fun TelegramMiniProgressBar(
                 )
             }
         } else {
+            val buffered = bufferedState.value
+            val progress = progressState.value
             if (buffered > 0.002f) {
                 drawRoundRect(
-                    color = TgAccentSoft.copy(alpha = 0.28f),
+                    color = MiniBufferedColor,
                     size = Size(w * buffered, h),
                     cornerRadius = r,
                 )
             }
             if (progress > 0.001f) {
+                val activeW = (w * progress).coerceAtLeast(h).coerceAtMost(w)
                 drawRoundRect(
-                    brush = Brush.horizontalGradient(listOf(TgAccent, TgAccentSoft), endX = (w * progress).coerceAtLeast(h)),
-                    size = Size((w * progress).coerceAtLeast(h).coerceAtMost(w), h),
+                    brush = Brush.horizontalGradient(MiniActiveColors, endX = activeW),
+                    size = Size(activeW, h),
                     cornerRadius = r,
                 )
             }

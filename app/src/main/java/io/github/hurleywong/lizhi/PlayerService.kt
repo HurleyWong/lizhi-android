@@ -21,8 +21,18 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.flac.FlacExtractor
+import androidx.media3.extractor.mp3.Mp3Extractor
+import androidx.media3.extractor.mp4.FragmentedMp4Extractor
+import androidx.media3.extractor.mp4.Mp4Extractor
+import androidx.media3.extractor.ogg.OggExtractor
+import androidx.media3.extractor.text.SubtitleParser
+import androidx.media3.extractor.ts.AdtsExtractor
+import androidx.media3.extractor.wav.WavExtractor
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 
 @OptIn(UnstableApi::class)
 class PlayerService : Service() {
@@ -55,6 +65,7 @@ class PlayerService : Service() {
     private lateinit var onlineFactory: ProgressiveMediaSource.Factory
     private lateinit var localFactory: ProgressiveMediaSource.Factory
     private var cover: Bitmap? = null
+    private var coverAlbum: String? = null
     private var activeTrack: Track? = null
     private var mirrors: List<String> = emptyList()
     private var mirrorIndex = 0
@@ -123,10 +134,21 @@ class PlayerService : Service() {
         val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(unplugged, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(unplugged, filter)
-        val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
+        val extractors = ExtractorsFactory {
+            arrayOf(
+                Mp3Extractor(Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING),
+                FlacExtractor(),
+                Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED, Mp4Extractor.FLAG_EMIT_RAW_SUBTITLE_DATA),
+                FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED, FragmentedMp4Extractor.FLAG_EMIT_RAW_SUBTITLE_DATA),
+                OggExtractor(),
+                WavExtractor(),
+                AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING),
+            )
+        }
         onlineFactory = ProgressiveMediaSource.Factory(AudioCache.dataSourceFactory(applicationContext), extractors)
         localFactory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(applicationContext), extractors)
         player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(localFactory)
             .setAudioAttributes(media3Attributes, false)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
@@ -144,6 +166,9 @@ class PlayerService : Service() {
         scope.launch {
             var ticks = 0
             while (isActive) {
+                if (!lib.playing.value && !lib.buffering.value) {
+                    combine(lib.playing, lib.buffering) { p, b -> p || b }.first { it }
+                }
                 delay(500)
                 if (ready && (lib.playing.value || lib.buffering.value)) {
                     lib.position.value = player.currentPosition.coerceAtLeast(0L)
@@ -212,19 +237,26 @@ class PlayerService : Service() {
         coverJob?.cancel()
         activeTrack = track
         ready = false
-        cover = null
+        val needCover = coverAlbum != track.album || cover == null
+        if (needCover) {
+            cover = null
+            coverAlbum = null
+        }
         lib.buffering.value = true
         lib.playing.value = false
         lib.buffered.value = 0L
         publish()
-        coverJob = scope.launch {
-            val art = withContext(Dispatchers.IO) {
-                Artwork.bitmap(applicationContext, track.album)?.scale(320, 320)
-            }
-            if (token == loadToken) {
-                cover = art
-                publish()
-                if (!lib.playing.value && !lib.buffering.value) stopForeground(STOP_FOREGROUND_DETACH)
+        if (needCover) {
+            coverJob = scope.launch {
+                val art = withContext(Dispatchers.IO) {
+                    Artwork.bitmap(applicationContext, track.album)?.scale(320, 320)
+                }
+                if (token == loadToken) {
+                    cover = art
+                    coverAlbum = track.album
+                    publish()
+                    if (!lib.playing.value && !lib.buffering.value) stopForeground(STOP_FOREGROUND_DETACH)
+                }
             }
         }
         if (!requestFocus()) {

@@ -1,6 +1,5 @@
 package io.github.hurleywong.lizhi
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
@@ -19,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -28,12 +28,16 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+private val CrateCardShape = RoundedCornerShape(24.dp)
+private val JacketShape = RoundedCornerShape(14.dp)
 
 /**
  * Category filter chip row for the MD Vinyl 3D record crate.
@@ -71,10 +75,9 @@ fun AlbumFilterBar(
 
 /**
  * MD Vinyl (谜底黑胶) 3D Stacked Vinyl Record Crate:
- * - Physical LP sleeves tilted in real-time 3D perspective as you flip through the crate
- * - The focused sleeve rises upright with its black vinyl record smoothly gliding out of the jacket
- * - Tapping an album plays a spring pull-out animation where the vinyl slides further out & turns
- *   before opening the album tracks (or immediately starts playing when tapping the Play button)
+ * - Physical LP sleeves tilted in real-time 3D perspective strictly inside GPU graphicsLayer (0 recompositions per scroll frame)
+ * - Focused sleeve rises upright with its black vinyl record smoothly gliding out of the jacket
+ * - Tapping an album plays a spring pull-out animation before opening album tracks
  */
 @Composable
 fun VinylAlbumShelf(
@@ -98,7 +101,7 @@ fun VinylAlbumShelf(
     var pickingTitle by remember { mutableStateOf<String?>(null) }
 
     // Determine which album card is closest to the upper-center focal band of the crate
-    val focusedIndex by remember(listState) {
+    val focusedIndexState = remember(listState) {
         derivedStateOf {
             val info = listState.layoutInfo
             val cards = info.visibleItemsInfo.filter { it.index >= 1 }
@@ -110,7 +113,7 @@ fun VinylAlbumShelf(
             }
         }
     }
-
+    val focusedIndex = focusedIndexState.value
     val snapFling = rememberSnapFlingBehavior(lazyListState = listState)
 
     LazyColumn(
@@ -130,19 +133,6 @@ fun VinylAlbumShelf(
         }
 
         itemsIndexed(items, key = { _, a -> "shelf_${a.title}" }) { index, album ->
-            // Real-time 3D perspective metrics driven smoothly by scroll position
-            val normalizedOffset by remember(listState, index) {
-                derivedStateOf {
-                    val info = listState.layoutInfo
-                    val item = info.visibleItemsInfo.firstOrNull { it.index == index + 1 }
-                        ?: return@derivedStateOf if (index < focusedIndex) -1f else 1f
-                    val vpHeight = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
-                    val focalY = info.viewportStartOffset + vpHeight * 0.36f
-                    val itemCenter = item.offset + item.size * 0.5f
-                    ((itemCenter - focalY) / (vpHeight * 0.45f)).coerceIn(-1.25f, 1.25f)
-                }
-            }
-
             val isFocused = index == focusedIndex || selected == album.title
             val isPicking = pickingTitle == album.title
             val isPlayingThis = playing && current?.album == album.title
@@ -150,7 +140,9 @@ fun VinylAlbumShelf(
             VinylCrateRecordCard(
                 album = album,
                 vinylStyle = vinylStyle,
-                normalizedOffset = normalizedOffset,
+                listState = listState,
+                cardIndex = index,
+                focusedIndexState = focusedIndexState,
                 isFocused = isFocused,
                 isPicking = isPicking,
                 isPlayingThis = isPlayingThis,
@@ -192,7 +184,9 @@ fun VinylAlbumShelf(
 private fun VinylCrateRecordCard(
     album: Album,
     vinylStyle: VinylStyle,
-    normalizedOffset: Float,
+    listState: LazyListState,
+    cardIndex: Int,
+    focusedIndexState: State<Int>,
     isFocused: Boolean,
     isPicking: Boolean,
     isPlayingThis: Boolean,
@@ -201,16 +195,14 @@ private fun VinylCrateRecordCard(
     onQuickPlay: () -> Unit,
 ) {
     val tone = tintFor(album.title)
-    val absOff = abs(normalizedOffset).coerceIn(0f, 1.1f)
 
-    // Authentic MD Vinyl 3D perspective tilt + sleeve lift on pick
-    val pickScale by animateFloatAsState(
+    // Deferred animation states — read in graphicsLayer / offset lambdas (0 recompositions per frame)
+    val pickScaleState = animateFloatAsState(
         targetValue = if (isPicking) 1.035f else 1f,
         animationSpec = spring(dampingRatio = 0.62f, stiffness = 280f),
         label = "crate_pick_scale",
     )
-    // Vinyl disc smoothly slides out of the cardboard sleeve on focus, and glides further out on selection
-    val pullProgress by animateFloatAsState(
+    val pullProgressState = animateFloatAsState(
         targetValue = when {
             isPicking -> 0.86f
             isPlayingThis -> 0.56f
@@ -223,7 +215,7 @@ private fun VinylCrateRecordCard(
         ),
         label = "vinyl_pull_out",
     )
-    val pullTurnDeg by animateFloatAsState(
+    val pullTurnState = animateFloatAsState(
         targetValue = when {
             isPicking -> 44f
             isFocused -> 14f
@@ -232,40 +224,50 @@ private fun VinylCrateRecordCard(
         animationSpec = spring(dampingRatio = 0.68f, stiffness = 190f),
         label = "vinyl_pull_turn",
     )
-    val spinDeg by rememberTurntableAngle(playing = isPlayingThis, targetDegPerSec = 42f)
+    val spinDegState = rememberTurntableAngle(playing = isPlayingThis, targetDegPerSec = 42f)
 
-    val depthScale = (1f - absOff * 0.085f).coerceIn(0.88f, 1f) * pickScale
-    val tiltX = if (isPicking) 0f else (-normalizedOffset * 15f).coerceIn(-18f, 18f)
-    val cardAlpha = if (isPicking || isFocused) 1f else (1f - absOff * 0.24f).coerceIn(0.72f, 1f)
-    val cardShape = RoundedCornerShape(24.dp)
+    val emphasized = isFocused || isPicking
+    val cardBrush = remember(tone, emphasized) {
+        Brush.linearGradient(
+            listOf(
+                lerp(TgSurface, tone, if (emphasized) 0.34f else 0.14f),
+                lerp(TgSurface, TgCanvas, 0.38f),
+            )
+        )
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .zIndex(if (isPicking) 30f else if (isFocused) 15f else (10f - absOff * 5f))
+            .zIndex(if (isPicking) 30f else if (isFocused) 15f else 5f)
             .graphicsLayer {
+                val info = listState.layoutInfo
+                val item = info.visibleItemsInfo.firstOrNull { it.index == cardIndex + 1 }
+                val normalizedOffset = if (item == null) {
+                    if (cardIndex < focusedIndexState.value) -1f else 1f
+                } else {
+                    val vpHeight = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+                    val focalY = info.viewportStartOffset + vpHeight * 0.36f
+                    val itemCenter = item.offset + item.size * 0.5f
+                    ((itemCenter - focalY) / (vpHeight * 0.45f)).coerceIn(-1.25f, 1.25f)
+                }
+                val absOff = abs(normalizedOffset).coerceIn(0f, 1.1f)
+                val depthScale = (1f - absOff * 0.085f).coerceIn(0.88f, 1f) * pickScaleState.value
                 scaleX = depthScale
                 scaleY = depthScale
-                rotationX = tiltX
-                alpha = cardAlpha
+                rotationX = if (isPicking) 0f else (-normalizedOffset * 15f).coerceIn(-18f, 18f)
+                alpha = if (emphasized) 1f else (1f - absOff * 0.24f).coerceIn(0.72f, 1f)
                 cameraDistance = 14f * density
                 transformOrigin = TransformOrigin(0.5f, 0.5f)
             }
             .shadow(
-                elevation = if (isPicking || isFocused) 20.dp else 8.dp,
-                shape = cardShape,
+                elevation = if (emphasized) 20.dp else 8.dp,
+                shape = CrateCardShape,
                 ambientColor = Color.Black,
                 spotColor = Color.Black,
             )
-            .clip(cardShape)
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        lerp(TgSurface, tone, if (isFocused || isPicking) 0.34f else 0.14f),
-                        lerp(TgSurface, TgCanvas, 0.38f),
-                    )
-                )
-            )
+            .clip(CrateCardShape)
+            .background(cardBrush)
             .border(
                 width = if (isSelectedSplit || isPicking) 1.4.dp else if (isFocused) 1.dp else 0.7.dp,
                 color = when {
@@ -273,7 +275,7 @@ private fun VinylCrateRecordCard(
                     isFocused -> Color.White.copy(alpha = 0.22f)
                     else -> TgBorder
                 },
-                shape = cardShape,
+                shape = CrateCardShape,
             )
             .clickable(onClick = onSelect)
             .padding(horizontal = 14.dp, vertical = 14.dp),
@@ -291,38 +293,38 @@ private fun VinylCrateRecordCard(
                     .height(sleeveSize),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                // Sliding black vinyl disc behind the right edge of the sleeve
                 VinylRecordDisc(
                     albumTitle = album.title,
-                    rotationDegrees = if (isPlayingThis) spinDeg else pullTurnDeg,
+                    rotationDegrees = { if (isPlayingThis) spinDegState.value else pullTurnState.value },
                     style = vinylStyle,
                     modifier = Modifier
                         .size(discSize)
-                        .offset(x = (6f + pullProgress * 58f).dp),
+                        .offset { IntOffset((6f + pullProgressState.value * 58f).dp.roundToPx(), 0) },
                 )
 
-                // Cardboard LP jacket with subtle tactile spine crease & shadow
-                val jacketShape = RoundedCornerShape(14.dp)
+                // Cardboard LP jacket with cached spine crease & shadow
                 Box(
                     modifier = Modifier
                         .size(sleeveSize)
-                        .shadow(14.dp, jacketShape, ambientColor = Color.Black, spotColor = Color.Black)
-                        .clip(jacketShape)
-                        .border(0.8.dp, Color.White.copy(alpha = 0.20f), jacketShape),
+                        .shadow(14.dp, JacketShape, ambientColor = Color.Black, spotColor = Color.Black)
+                        .clip(JacketShape)
+                        .border(0.8.dp, Color.White.copy(alpha = 0.20f), JacketShape),
                 ) {
                     Cover(title = album.title, modifier = Modifier.fillMaxSize())
-                    Canvas(Modifier.fillMaxSize()) {
-                        // Left cardboard spine fold & right sleeve opening shadow
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.00f to Color.White.copy(alpha = 0.26f),
-                                0.045f to Color.Black.copy(alpha = 0.22f),
-                                0.085f to Color.Transparent,
-                                0.90f to Color.Transparent,
-                                1.00f to Color.Black.copy(alpha = 0.36f),
-                            )
-                        )
-                    }
+                    Spacer(
+                        Modifier
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val spineBrush = Brush.horizontalGradient(
+                                    0.00f to Color.White.copy(alpha = 0.26f),
+                                    0.045f to Color.Black.copy(alpha = 0.22f),
+                                    0.085f to Color.Transparent,
+                                    0.90f to Color.Transparent,
+                                    1.00f to Color.Black.copy(alpha = 0.36f),
+                                )
+                                onDrawBehind { drawRect(brush = spineBrush) }
+                            },
+                    )
                     if (isPlayingThis) {
                         Box(
                             modifier = Modifier
@@ -415,7 +417,7 @@ private fun VinylCrateRecordCard(
                 ) {
                     Text(
                         text = if (isPicking) "抽出唱片…" else "点击选碟",
-                        color = if (isFocused || isPicking) TgAccentSoft else TgTextTertiary,
+                        color = if (emphasized) TgAccentSoft else TgTextTertiary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -444,4 +446,3 @@ private fun VinylCrateRecordCard(
         }
     }
 }
-

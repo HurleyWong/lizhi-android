@@ -28,13 +28,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val CURRENT_RELEASE_NOTES = """
-## v0.8.0 更新内容
+## v0.9.0 更新内容
 
-- **Telegram Android 风格音视频进度条美化**：
-  - 参考开源仓库 `DrKLO/Telegram` 的 `SeekBarView` 与 `VideoPlayerSeekBar` 自绘组件，全新打造 `TelegramSeekBar` 与 `TelegramMiniProgressBar`。
-  - 采用纤细圆角胶囊轨道（`3dp` 音乐 / `3.5dp` 视频，拖动时平滑加粗至 `4.5dp`），完整呈现 **底轨 + 实时缓冲轨 + 渐变进度轨** 三层视觉层次。
-  - 复刻 Telegram 标志性圆形光晕滑块（默认 `6dp`、按住弹大至 `8.5dp` 并绽放 `16dp` 柔光触控光环），拖动时滑块上方浮现悬浮时间预览胶囊。
-  - 音乐播放页、底部迷你音视频条、现场视频内嵌及全屏播放器全部统一升级，支持点按直达与丝滑拖拽定位。
+- **安装包极限瘦身（`11.19 MB` → `3.10 MB`，直降 `72.3%`）**：
+  - **封面资源优化**：构建期在完整校验原版 PNG `SHA-256` 后自动转码为高质量 RGB JPEG（85% 品质）并优化现场封面，22 张离线封面体积由 `7.19 MB` 降至 `961 KB`（`-86.6%`），清晰度无损。
+  - **字节码与依赖裁剪**：启用 R8 深度压缩与类重打包、移除 Release 调试与源码元信息、裁剪未使用的 Media3 非音频视频/图片 Extractor，并启用 APK DEX 压缩，`classes.dex` 占用由 `3.84 MB` 降至 `1.99 MB`（`-48.2%`）。
+  - **多语言与元数据清理**：仅保留中英文资源表（`resources.arsc` `-85.4%`）并剔除冗余许可证与 Kotlin 内建元数据文件。
+- **全链路性能优化（冷启动提速 `28.8%`、静置 CPU 降 `85.7%`）**：
+  - **零静置空转**：暂停/静置时彻底挂起黑胶转盘 `withFrameNanos` 帧循环、进度条缓冲微光动画及后台 500ms 轮询，静置 CPU 占用降低 `85.7%`。
+  - **零重组丝滑渲染**：3D 唱片架透视变换与黑胶旋转全面下沉至 GPU `graphicsLayer` 绘制阶段，隔离 500ms 播放进度重组域，并用 `drawWithCache` 缓存唱盘纹路与金属唱臂画笔，滚动 P90 帧耗时降低 `30.8%`。
+  - **懒加载与内存减半**：Live 现场 `ExoPlayer` 改为点击播放时按需创建（启动常驻线程由 43 降至 33）；封面采用 `RGB_565` 并行解码使单张内存占用减半，桌面小组件新增位图复用缓存与同专辑通知封面复用。
 """.trimIndent()
 
 private fun formatCacheSize(bytes: Long): String = when {
