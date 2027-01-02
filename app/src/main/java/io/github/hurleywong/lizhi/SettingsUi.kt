@@ -28,12 +28,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val CURRENT_RELEASE_NOTES = """
-## v0.9.1 更新内容
+## v0.9.2 更新内容
 
-- **锤子拟物化不规则应用图标全新重绘（「黑胶出鞘」）**：
-  - 参考 Smartisan OS 拟物工业设计语言，去除统一圆角矩形底框，以独立透明不规则剪影呈现。
-  - 图标由微倾复古姜黄纸质唱片封套（致敬《我爱南京》视觉质感）、右侧半抽出高光黑胶唱片及金属 S 形唱针构成，与应用内 **3D 唱片架 / 谜底黑胶唱机** 风格一脉相承。
-  - 内置 `mdpi` 至 `xxxhdpi` 全密度透明高清 PNG 资源，确保在支持原始/不规则图标的 Android 桌面（如 ColorOS 等）呈现无底框的纯正不规则轮廓。
+- **「南京市民」满铺专辑封面风应用图标**：
+  - 取消留白与拟物底框，直接采用《我爱南京》专辑封面经典姜黄底色（`#BE8A00`）全幅满铺设计。
+  - 复刻原版 18.5° 倾斜虚线米字格与粗宋体字形，将文字定制为大字横排 **「南京市民」**（上「南京」、下「市民」+ 中心复古小红点致敬），桌面小尺寸一眼即识。
+  - 采用标准 Android 自适应图标（`<adaptive-icon>`，纯色背景满铺 + 安全区居中前景）并内置全密度 `mdpi`–`xxxhdpi` 资源，确保圆角矩形、圆形、超椭圆等任意桌面形状下均无白边、无裁切。
 """.trimIndent()
 
 private fun formatCacheSize(bytes: Long): String = when {
